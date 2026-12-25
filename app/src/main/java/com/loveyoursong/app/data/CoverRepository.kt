@@ -49,6 +49,13 @@ class CoverRepository(private val context: Context) {
         return bitmap
     }
 
+    /** Devolve a capa já em cache (sem carregar nada), para evitar piscar ao rolar listas. */
+    fun peek(track: Track, sizePx: Int): Bitmap? {
+        val size = sizePx.coerceIn(24, 2048)
+        val folderCoverUri = folderCovers[track.folder].orEmpty()
+        return coverCache.get("${track.path}|${track.mtime}|${track.size}|$folderCoverUri|$size")
+    }
+
     /** Fundo ambiente: capa bem reduzida e ampliada de novo, para ficar suave. */
     fun backdrop(track: Track): Bitmap {
         val key = "${track.path}|${track.mtime}|${track.size}|${folderCovers[track.folder].orEmpty()}"

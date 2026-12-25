@@ -191,14 +191,26 @@ object PathTools {
 
     /** Nome visível de uma pasta a partir da chave de pasta (ou caminho). */
     fun folderDisplayName(folderKeyOrPath: String): String {
-        if (folderKeyOrPath.startsWith("content:")) {
+        val name = if (folderKeyOrPath.startsWith("content:")) {
             val doc = folderKeyOrPath.substringAfter('/', folderKeyOrPath)
-            val name = doc.trimEnd('/').substringAfterLast('/')
-            return name.ifEmpty { doc.trimEnd('/') }
+            val last = doc.trimEnd('/').substringAfterLast('/')
+            last.ifEmpty { doc.trimEnd('/') }
+        } else {
+            val norm = normalizeFsPath(folderKeyOrPath)
+            val last = norm.trimEnd('/').substringAfterLast('/')
+            last.ifEmpty { norm }
         }
-        val norm = normalizeFsPath(folderKeyOrPath)
-        val name = norm.trimEnd('/').substringAfterLast('/')
-        return name.ifEmpty { norm }
+        // Raiz de um volume do SAF ("primary:", "1A2B-3C4D:") não tem nome de pasta.
+        if (name.endsWith(":")) {
+            val prefix = name.dropLast(1)
+            if (prefix.isEmpty()) return "Armazenamento"
+            return when (prefix.lowercase()) {
+                "primary" -> "Armazenamento interno"
+                "home" -> "Documentos"
+                else -> "Cartão SD"
+            }
+        }
+        return name
     }
 
     private fun contains(parentKey: String, childKey: String): Boolean {
