@@ -266,6 +266,9 @@ fun PageHeader(
         }
         Spacer(Modifier.width(8.dp))
         trailing()
+        Spacer(Modifier.width(4.dp))
+        // Atalho global: manter a tela acesa enquanto o app estiver em primeiro plano.
+        HandsfreeToggle(compact = compact)
     }
 }
 

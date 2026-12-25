@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loveyoursong.app.ToastKind
 import com.loveyoursong.app.ToastMessage
 import com.loveyoursong.app.core.Track
@@ -235,6 +236,47 @@ fun FilterChip(
                 fontWeight = FontWeight.SemiBold,
             )
         }
+    }
+}
+
+/**
+ * Alterna o modo handsfree: mantém a tela acesa enquanto o app está em primeiro plano
+ * (funciona com ou sem música e em qualquer tela). Compacto = só ícone; largo = pílula.
+ */
+@Composable
+fun HandsfreeToggle(
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+    buttonSize: Dp = 38.dp,
+    iconSize: Dp = 18.dp,
+) {
+    val controller = LocalAppController.current
+    val enabled by controller.handsFree.collectAsStateWithLifecycle()
+    val description = if (enabled) {
+        "Desativar modo handsfree (tela sempre ativa)"
+    } else {
+        "Ativar modo handsfree (tela sempre ativa)"
+    }
+    if (compact) {
+        IconBtn(
+            icon = AppIcons.sun,
+            contentDescription = description,
+            onClick = { controller.toggleHandsFree() },
+            modifier = modifier,
+            tint = if (enabled) C.AccentInk else C.Muted,
+            size = buttonSize,
+            iconSize = iconSize,
+            background = if (enabled) C.Accent else null,
+            borderColor = if (enabled) null else C.Border,
+        )
+    } else {
+        FilterChip(
+            label = "Handsfree",
+            selected = enabled,
+            onClick = { controller.toggleHandsFree() },
+            modifier = modifier,
+            icon = AppIcons.sun,
+        )
     }
 }
 

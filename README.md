@@ -19,7 +19,8 @@ Versão Android do **Love Your Song** (app de desktop em Python), feita em **Kot
 - **Ações por faixa**: tocar, adicionar à playlist, favoritar, mover/remover na playlist, copiar local do arquivo, compartilhar, informações da música.
 - **Abrir com**: recebe áudio de outros apps (gerenciador de arquivos, downloads, etc.) e toca na hora; se for uma cópia de música da biblioteca, aproveita a versão da biblioteca com capa e letra.
 - **Reprodução em segundo plano**: `MediaSessionService` com notificação, controles na tela de bloqueio/fones e foco de áudio; permissão de notificação pedida na primeira reprodução no Android 13+.
-- **Persistência**: favoritas, playlists, pastas, cache de metadados, letras por música, ajustes de letra, última faixa, volume, aleatório/repetir, filtro, busca e navegação (em `filesDir/store.json`).
+- **Modo handsfree (tela sempre ativa)**: botão no cabeçalho de todas as telas (ícone de sol no celular; pílula "Handsfree" em telas largas) que mantém a tela acesa enquanto o app está em primeiro plano, com ou sem música tocando, com ou sem letra, em qualquer tela do app. A preferência fica salva.
+- **Persistência**: favoritas, playlists, pastas, cache de metadados, letras por música, ajustes de letra, última faixa, volume, aleatório/repetir, modo handsfree, filtro, busca e navegação (em `filesDir/store.json`).
 
 ## Adaptações para Android
 
@@ -29,6 +30,7 @@ Versão Android do **Love Your Song** (app de desktop em Python), feita em **Kot
 - **WMA/outros formatos**: os arquivos são listados, mas o ExoPlayer pode não tocar WMA e alguns codecs menos comuns — MP3, FLAC, WAV, OGG/Opus, M4A/AAC funcionam.
 - **Layout responsivo**: telas largas (≥ 840 dp: tablets, dobráveis abertos e desktop) usam barra lateral + conteúdo + barra do player, como no app de desktop; telas compactas usam gaveta de navegação, mini player, navegação inferior (Biblioteca, Álbuns, Favoritas, Pastas) e o player em tela cheia com o botão voltar.
 - **Ícones e marca**: ícones vetoriais próprios em Compose (sem dependência de biblioteca de ícones) e logotipo desenhado em Canvas, reproduzindo a marca do app original.
+- **Tela sempre ativa (handsfree)**: usa `FLAG_KEEP_SCREEN_ON` apenas na janela da Activity e só enquanto ela está em primeiro plano (`RESUMED`). Ao sair do app (outro app, tela inicial, tela bloqueada), a flag é removida e o comportamento normal do celular volta na hora; nenhuma configuração do sistema é alterada.
 - **Sem internet**: nenhuma permissão de rede; todo o processamento é local.
 - **Compose BOM 2026.09.00**: versão escolhida porque o SDK disponível tem a plataforma `android-37.0` (a BOM 2026.12.00 exige compileSdk 37.1+).
 
@@ -72,8 +74,9 @@ $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 3. Toque numa música: no celular, o mini player aparece acima da navegação inferior; toque nele para abrir **Tocando agora**. No tablet/desktop, use a barra do player e o botão **Letra**.
 4. Com uma letra `.lrc` sincronizada: veja o verso ativo, o sublinhado de progresso e a introdução pulsante; role a letra manualmente (a rolagem automática pausa e volta após ~3,6 s), toque num verso para buscar, teste −/+ 0,1 s e Zerar.
 5. Teste **Associar letra .lrc** e **Remover** (ícone de lixeira na letra personalizada).
-6. No menu ⋯ de uma música: adicionar a uma playlist, criar playlist nova já com a música, copiar local, compartilhar, informações.
-7. Na página de playlist: Tocar, mover para cima/baixo, remover; renomear e excluir.
-8. Teste o mini player com a tela bloqueada/outro app aberto: notificação com anterior/tocar/próxima.
-9. Compartilhe um áudio de outro app usando **Abrir com → Love Your Song**.
-10. Feche e reabra o app: biblioteca, favoritas, playlists, última faixa (pausada) e filtros devem voltar.
+6. **Modo handsfree**: toque no ícone de sol no cabeçalho (ou na pílula "Handsfree" em tela larga) em qualquer tela; o aviso confirma a ativação. Deixe o celular parado (inclusive numa música sem letra ou na Biblioteca) e confirme que a tela não apaga. Saia do app, aguarde o tempo normal de tela e confirme que o celular apaga como sempre; reabra o app e veja que o modo continua ativo.
+7. No menu ⋯ de uma música: adicionar a uma playlist, criar playlist nova já com a música, copiar local, compartilhar, informações.
+8. Na página de playlist: Tocar, mover para cima/baixo, remover; renomear e excluir.
+9. Teste o mini player com a tela bloqueada/outro app aberto: notificação com anterior/tocar/próxima.
+10. Compartilhe um áudio de outro app usando **Abrir com → Love Your Song**.
+11. Feche e reabra o app: biblioteca, favoritas, playlists, última faixa (pausada), modo handsfree e filtros devem voltar.

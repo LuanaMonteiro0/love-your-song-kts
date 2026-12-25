@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -60,6 +61,32 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // Modo handsfree: a flag de "manter tela acesa" só existe enquanto a Activity
+        // está em primeiro plano (RESUMED). Ao sair do app, ela é removida na hora.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                try {
+                    controller.handsFree.collect { enabled -> applyKeepScreenOn(enabled) }
+                } finally {
+                    applyKeepScreenOn(false)
+                }
+            }
+        }
+    }
+
+    /** FLAG_KEEP_SCREEN_ON vale só para a janela do app; não altera o tempo de tela do celular. */
+    private fun applyKeepScreenOn(enabled: Boolean) {
+        if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Garantia extra: ao deixar o primeiro plano, o celular volta ao comportamento normal.
+        applyKeepScreenOn(false)
     }
 
     override fun onNewIntent(intent: Intent) {

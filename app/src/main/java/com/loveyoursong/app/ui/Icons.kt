@@ -268,6 +268,21 @@ object AppIcons {
         }
     }
 
+    /** Sol: modo handsfree (tela sempre ativa). */
+    val sun: ImageVector by lazy {
+        buildIcon("sun") {
+            strokeCircle(12f, 12f, 4f)
+            strokePath(lineD(12f, 2.5f, 12f, 5f))
+            strokePath(lineD(12f, 19f, 12f, 21.5f))
+            strokePath(lineD(2.5f, 12f, 5f, 12f))
+            strokePath(lineD(19f, 12f, 21.5f, 12f))
+            strokePath(lineD(5.3f, 5.3f, 7.1f, 7.1f))
+            strokePath(lineD(16.9f, 16.9f, 18.7f, 18.7f))
+            strokePath(lineD(5.3f, 18.7f, 7.1f, 16.9f))
+            strokePath(lineD(16.9f, 7.1f, 18.7f, 5.3f))
+        }
+    }
+
     val disc: ImageVector by lazy {
         buildIcon("disc") {
             strokeCircle(12f, 12f, 9f)

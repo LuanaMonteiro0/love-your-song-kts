@@ -96,6 +96,9 @@ class AppController(val app: Application) {
     val albumView = MutableStateFlow(AlbumViewMode.TRACKS)
     val selectedAlbumKey = MutableStateFlow<String?>(null)
     val searchQuery = MutableStateFlow("")
+
+    /** Modo handsfree: mantém a tela acesa enquanto o app está em primeiro plano. */
+    val handsFree = MutableStateFlow(store.handsFree)
     private var returnNav = NavTarget()
 
     // Letra da faixa atual
@@ -564,6 +567,24 @@ class AppController(val app: Application) {
     }
 
     // -- favoritas -----------------------------------------------------------
+
+    // -- modo handsfree ------------------------------------------------------
+
+    /**
+     * Liga/desliga o modo handsfree. A preferência fica salva; a Activity só mantém
+     * a tela acesa enquanto estiver em primeiro plano (fora do app nada muda).
+     */
+    fun toggleHandsFree() {
+        val next = !handsFree.value
+        handsFree.value = next
+        store.handsFree = next
+        saveSoon()
+        if (next) {
+            toast("Modo handsfree ativado: a tela fica sempre ativa enquanto o app estiver aberto.", ToastKind.SUCCESS)
+        } else {
+            toast("Modo handsfree desativado.")
+        }
+    }
 
     fun toggleFavorite(track: Track) {
         val nowFavorite = store.toggleFavorite(track.path)

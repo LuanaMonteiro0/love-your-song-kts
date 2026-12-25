@@ -45,6 +45,9 @@ class Store(val path: File) {
 
     var shuffle: Boolean = false
 
+    /** Modo handsfree: mantém a tela acesa enquanto o app está em primeiro plano. */
+    var handsFree: Boolean = false
+
     var lastTrack: String = ""
         set(value) {
             field = if (value.isBlank()) "" else PathTools.absolutePath(value)
@@ -65,6 +68,7 @@ class Store(val path: File) {
         volume = 85
         repeat = "off"
         shuffle = false
+        handsFree = false
         lastTrack = ""
     }
 
@@ -144,6 +148,10 @@ class Store(val path: File) {
         val rawShuffle = raw.opt("shuffle")
         if (rawShuffle is Boolean) shuffle = rawShuffle
 
+        // Modo handsfree (tela sempre ativa)
+        val rawHandsFree = raw.opt("handsfree")
+        if (rawHandsFree is Boolean) handsFree = rawHandsFree
+
         // Última faixa
         val rawLast = raw.opt("last_track")
         if (rawLast is String) lastTrack = rawLast
@@ -222,6 +230,7 @@ class Store(val path: File) {
         root.put("volume", volume)
         root.put("repeat", repeat)
         root.put("shuffle", shuffle)
+        root.put("handsfree", handsFree)
         root.put("last_track", lastTrack)
         val cache = JSONObject()
         for ((k, track) in scanCache) cache.put(k, track.toJson())

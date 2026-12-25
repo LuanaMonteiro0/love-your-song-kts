@@ -140,7 +140,9 @@ private fun WideNowPlaying(track: Track, state: PlaybackUiState) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Tocando agora", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+            HandsfreeToggle(compact = false)
             if (state.queueCount > 0) {
+                Spacer(Modifier.width(14.dp))
                 Text(
                     "${state.queueCount} ${plural(state.queueCount, "música", "músicas")} na fila",
                     color = C.Muted,
@@ -218,7 +220,7 @@ private fun CompactNowPlaying(track: Track, state: PlaybackUiState) {
                 textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.width(42.dp))
+            HandsfreeToggle(compact = true, buttonSize = 42.dp, iconSize = 21.dp)
         }
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

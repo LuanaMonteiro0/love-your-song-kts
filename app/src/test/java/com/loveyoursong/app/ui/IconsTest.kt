@@ -37,6 +37,7 @@ class IconsTest {
             "trash" to AppIcons.trash,
             "alert" to AppIcons.alert,
             "sparkle" to AppIcons.sparkle,
+            "sun" to AppIcons.sun,
             "disc" to AppIcons.disc,
             "more" to AppIcons.more,
             "arrowRight" to AppIcons.arrowRight,

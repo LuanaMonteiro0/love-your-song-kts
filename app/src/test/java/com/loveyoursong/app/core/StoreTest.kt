@@ -24,6 +24,7 @@ class StoreTest {
         assertEquals(85, store.volume)
         assertEquals("off", store.repeat)
         assertFalse(store.shuffle)
+        assertFalse(store.handsFree)
         assertEquals(emptyMap<String, String>(), store.lrcMapView)
         assertEquals(emptyList<String>(), store.favoriteKeys)
         assertEquals(emptyList<Playlist>(), store.playlists)
@@ -43,6 +44,7 @@ class StoreTest {
         store.volume = 140
         store.repeat = "all"
         store.shuffle = true
+        store.handsFree = true
         store.lastTrack = audio.path
         store.setScanCache(mapOf("x" to Track(path = "x", title = "A")))
         assertTrue(store.save())
@@ -55,6 +57,7 @@ class StoreTest {
         assertEquals(100, loaded.volume)
         assertEquals("all", loaded.repeat)
         assertTrue(loaded.shuffle)
+        assertTrue(loaded.handsFree)
         assertEquals(PathTools.normalizeKey(audio.path), loaded.lastTrack)
         assertEquals(mapOf("x" to Track(path = "x", title = "A")), loaded.scanCacheView)
     }
