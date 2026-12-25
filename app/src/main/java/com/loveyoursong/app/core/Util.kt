@@ -59,9 +59,9 @@ data class NaturalPart(val number: Int?, val text: String) : Comparable<NaturalP
 fun naturalKey(text: String?): List<NaturalPart> {
     val normalized = normalizeText(text)
     if (normalized.isEmpty()) return emptyList()
-    val parts = Regex("(\\d+)").split(normalized)
     val result = ArrayList<NaturalPart>()
-    for (part in parts) {
+    for (match in Regex("\\d+|\\D+").findAll(normalized)) {
+        val part = match.value
         if (part.isEmpty()) continue
         if (part.all { it.isDigit() }) {
             val number = part.toIntOrNull() ?: Int.MAX_VALUE

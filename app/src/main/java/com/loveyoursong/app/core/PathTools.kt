@@ -74,7 +74,7 @@ object PathTools {
         return when {
             prefix == "/" -> "/$body"
             prefix == "//" -> "//$body"
-            prefix.length == 2 -> prefix + body
+            prefix.length == 2 -> prefix + "/" + body
             else -> body.ifEmpty { "." }
         }
     }
