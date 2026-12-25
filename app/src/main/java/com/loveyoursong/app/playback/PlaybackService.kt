@@ -1,8 +1,10 @@
 package com.loveyoursong.app.playback
 
 import android.content.Intent
+import androidx.annotation.OptIn
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.loveyoursong.app.LoveYourSongApp
@@ -39,6 +41,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** Encaminha próximo/anterior para a fila do PlaybackEngine. */
+    @OptIn(UnstableApi::class)
     private class QueuePlayer(private val engine: PlaybackEngine) : ForwardingPlayer(engine.player) {
 
         override fun getAvailableCommands(): Player.Commands {

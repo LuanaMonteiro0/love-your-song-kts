@@ -742,6 +742,7 @@ class AppController(val app: Application) {
             } else {
                 engine.playTracks(listOf(track), track.path)
             }
+            goNowPlaying()
         }
     }
 
