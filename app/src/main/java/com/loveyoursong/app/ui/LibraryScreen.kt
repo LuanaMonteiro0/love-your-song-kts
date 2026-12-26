@@ -58,7 +58,7 @@ import com.loveyoursong.app.core.formatTotalTime
 
 /** Página principal da biblioteca (também usada por Álbuns, Favoritas e Pasta). */
 @Composable
-fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
+fun LibraryPage(compact: Boolean, short: Boolean, onMenu: (() -> Unit)?) {
     val controller = LocalAppController.current
     val actions = LocalActions.current
     val nav by controller.nav.collectAsStateWithLifecycle()
@@ -77,6 +77,7 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
     val playCounts by controller.playCounts.collectAsStateWithLifecycle()
     var selectionMode by remember { mutableStateOf(false) }
     var selectedKeys by remember { mutableStateOf(emptySet<String>()) }
+    var shortSearchOpen by remember { mutableStateOf(false) }
 
     val section = nav.section
     val folder = if (section == NavSection.FOLDER) nav.folder else null
@@ -149,8 +150,32 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
         }
     }
 
+    val hasLibrary = allTracks.isNotEmpty()
+    val showSearch = hasLibrary && section != NavSection.FAVORITES
+    val searchExpanded = showSearch && (!short || shortSearchOpen || query.isNotEmpty())
+    val showViewToggle = hasLibrary &&
+        (section == NavSection.LIBRARY || section == NavSection.FOLDER) &&
+        detailAlbum == null && !selectionMode
+
     Column(Modifier.fillMaxSize().padding(horizontal = hp)) {
-        PageHeader(title = title, subtitle = subtitle, compact = compact, onMenu = onMenu) {
+        PageHeader(title = title, subtitle = subtitle, compact = compact, onMenu = onMenu, short = short) {
+            if (short && showSearch) {
+                IconBtn(
+                    icon = AppIcons.search,
+                    contentDescription = if (searchExpanded) "Fechar busca" else "Buscar",
+                    onClick = {
+                        if (searchExpanded) {
+                            shortSearchOpen = false
+                            controller.searchQuery.value = ""
+                        } else {
+                            shortSearchOpen = true
+                        }
+                    },
+                    tint = if (searchExpanded) C.Accent else C.Muted,
+                    size = 38.dp,
+                    iconSize = 18.dp,
+                )
+            }
             if (hasLibraryForSort(section, allTracks)) {
                 IconBtn(
                     icon = AppIcons.sort,
@@ -174,9 +199,8 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
             }
         }
 
-        val hasLibrary = allTracks.isNotEmpty()
-        if (hasLibrary && section != NavSection.FAVORITES) {
-            Spacer(Modifier.height(6.dp))
+        if (searchExpanded) {
+            Spacer(Modifier.height(if (short) 4.dp else 6.dp))
             AppTextField(
                 value = query,
                 onValueChange = { controller.searchQuery.value = it },
@@ -192,7 +216,7 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
         }
 
         if (hasLibrary && (section == NavSection.LIBRARY || section == NavSection.FOLDER)) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(if (short) 6.dp else 10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
@@ -210,6 +234,13 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
                 FilterChip("Favoritas", filter == FilterMode.FAVORITES, { controller.setFilter(FilterMode.FAVORITES) }, count = base.count { it.key in favorites }, icon = AppIcons.heart)
                 FilterChip("Com letra", filter == FilterMode.WITH_LYRICS, { controller.setFilter(FilterMode.WITH_LYRICS) }, count = base.count { it.key in lrcStates }, icon = AppIcons.lyrics)
                 FilterChip("Sem letra", filter == FilterMode.WITHOUT_LYRICS, { controller.setFilter(FilterMode.WITHOUT_LYRICS) }, count = base.count { it.key !in lrcStates })
+                if (short && showViewToggle) {
+                    ViewToggle(
+                        albumsSelected = albumView == AlbumViewMode.ALBUMS,
+                        onTracks = { controller.setAlbumView(AlbumViewMode.TRACKS) },
+                        onAlbums = { controller.setAlbumView(AlbumViewMode.ALBUMS) },
+                    )
+                }
             }
         }
 
@@ -218,7 +249,7 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
         if (selectionMode && listSelectable) {
             val selectedTracks = visible.filter { it.key in selectedKeys }
             val n = selectedTracks.size
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(if (short) 4.dp else 8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -246,7 +277,7 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
                     icon = AppIcons.heart,
                 )
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(if (short) 4.dp else 6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -281,9 +312,7 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
             }
         }
 
-        if (hasLibrary && section != NavSection.ALBUMS && section != NavSection.FAVORITES &&
-            section != NavSection.RECENT && section != NavSection.TOP_PLAYED && detailAlbum == null && !selectionMode
-        ) {
+        if (showViewToggle && !short) {
             Spacer(Modifier.height(10.dp))
             ViewToggle(
                 albumsSelected = albumView == AlbumViewMode.ALBUMS,
@@ -292,7 +321,7 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
             )
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(if (short) 6.dp else 10.dp))
 
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val albumCols = when {
@@ -378,10 +407,18 @@ fun PageHeader(
     subtitle: String,
     compact: Boolean,
     onMenu: (() -> Unit)?,
+    short: Boolean = false,
     trailing: @Composable RowScope.() -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = if (compact) 10.dp else 22.dp, bottom = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(
+            top = when {
+                short -> 6.dp
+                compact -> 10.dp
+                else -> 22.dp
+            },
+            bottom = if (short) 2.dp else 4.dp,
+        ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (compact && onMenu != null) {
@@ -389,15 +426,22 @@ fun PageHeader(
             Spacer(Modifier.width(6.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(3.dp))
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = C.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                title,
+                style = if (short) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!short) {
+                Spacer(Modifier.height(3.dp))
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = C.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
         }
         Spacer(Modifier.width(8.dp))
         trailing()
         Spacer(Modifier.width(4.dp))
         // Atalho global: manter a tela acesa enquanto o app estiver em primeiro plano.
-        HandsfreeToggle(compact = compact)
+        HandsfreeToggle(compact = compact || short)
     }
 }
 

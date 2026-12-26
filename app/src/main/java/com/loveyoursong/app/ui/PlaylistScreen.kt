@@ -36,7 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loveyoursong.app.core.formatTotalTime
 
 @Composable
-fun PlaylistPage(compact: Boolean, onMenu: (() -> Unit)?) {
+fun PlaylistPage(compact: Boolean, short: Boolean, onMenu: (() -> Unit)?) {
     val controller = LocalAppController.current
     val actions = LocalActions.current
     val nav by controller.nav.collectAsStateWithLifecycle()
@@ -64,7 +64,7 @@ fun PlaylistPage(compact: Boolean, onMenu: (() -> Unit)?) {
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = hp)) {
-        PageHeader(title = playlist.name, subtitle = subtitle, compact = compact, onMenu = onMenu) {
+        PageHeader(title = playlist.name, subtitle = subtitle, compact = compact, onMenu = onMenu, short = short) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 AppButton(
                     text = "Tocar",
@@ -91,7 +91,7 @@ fun PlaylistPage(compact: Boolean, onMenu: (() -> Unit)?) {
                 )
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(if (short) 6.dp else 10.dp))
 
         when {
             tracks.isEmpty() && playlist.tracks.isEmpty() -> EmptyState(

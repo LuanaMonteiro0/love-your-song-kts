@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -60,7 +61,7 @@ import java.io.File
 import java.util.Locale
 
 @Composable
-fun NowPlayingPage(compact: Boolean) {
+fun NowPlayingPage(compact: Boolean, short: Boolean) {
     val controller = LocalAppController.current
     val state by controller.engine.state.collectAsStateWithLifecycle()
     val track = state.track
@@ -86,12 +87,15 @@ fun NowPlayingPage(compact: Boolean) {
 
     Box(Modifier.fillMaxSize().background(C.Bg)) {
         Backdrop(track)
+        // Em tela baixa e larga (celular deitado), o player em duas colunas
+        // aproveita melhor o espaço do que a versão compacta empilhada.
+        val useWideLayout = !compact || (short && LocalConfiguration.current.screenWidthDp >= 600)
         if (stageMode) {
             StageMode(track = track, onExit = { stageMode = false })
-        } else if (compact) {
-            CompactNowPlaying(track = track, state = state, onStage = { stageMode = true })
+        } else if (!useWideLayout) {
+            CompactNowPlaying(track = track, state = state, short = short, onStage = { stageMode = true })
         } else {
-            WideNowPlaying(track = track, state = state, onStage = { stageMode = true })
+            WideNowPlaying(track = track, state = state, short = short, onStage = { stageMode = true })
         }
     }
 }
@@ -213,16 +217,23 @@ private fun Backdrop(track: Track) {
 }
 
 @Composable
-private fun WideNowPlaying(track: Track, state: PlaybackUiState, onStage: () -> Unit) {
+private fun WideNowPlaying(track: Track, state: PlaybackUiState, short: Boolean, onStage: () -> Unit) {
     val controller = LocalAppController.current
     val actions = LocalActions.current
     Column(Modifier.fillMaxSize().padding(horizontal = 28.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(
+                top = if (short) 6.dp else 22.dp,
+                bottom = if (short) 2.dp else 8.dp,
+            ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Tocando agora", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+            Text(
+                "Tocando agora",
+                style = if (short) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.weight(1f),
+            )
             FilterChip(
                 label = if (state.queueCount > 0) "Fila (${state.queueCount})" else "Fila",
                 selected = false,
@@ -241,9 +252,9 @@ private fun WideNowPlaying(track: Track, state: PlaybackUiState, onStage: () -> 
                     .padding(end = 24.dp, bottom = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Spacer(Modifier.height(6.dp))
-                CoverImage(track, Modifier.size(300.dp), corner = 24.dp, px = 640)
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(if (short) 2.dp else 6.dp))
+                CoverImage(track, Modifier.size(if (short) 156.dp else 300.dp), corner = 24.dp, px = 640)
+                Spacer(Modifier.height(if (short) 10.dp else 22.dp))
                 Text(
                     track.title.ifBlank { PathTools.fileStem(track.path) },
                     style = MaterialTheme.typography.headlineLarge,
@@ -278,19 +289,19 @@ private fun WideNowPlaying(track: Track, state: PlaybackUiState, onStage: () -> 
             }
             Box(Modifier.width(1.dp).fillMaxHeight().background(C.Border.copy(alpha = 0.7f)))
             Column(Modifier.weight(1.08f).fillMaxHeight().padding(start = 24.dp)) {
-                LyricsSection(track = track, compact = false, modifier = Modifier.weight(1f), onStage = onStage)
+                LyricsSection(track = track, compact = false, short = short, modifier = Modifier.weight(1f), onStage = onStage)
             }
         }
     }
 }
 
 @Composable
-private fun CompactNowPlaying(track: Track, state: PlaybackUiState, onStage: () -> Unit) {
+private fun CompactNowPlaying(track: Track, state: PlaybackUiState, short: Boolean, onStage: () -> Unit) {
     val controller = LocalAppController.current
     val actions = LocalActions.current
     Column(Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = if (short) 2.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconBtn(AppIcons.chevronDown, "Fechar player", { controller.closeNowPlaying() }, tint = C.Text, size = 42.dp, iconSize = 22.dp)
@@ -346,7 +357,7 @@ private fun CompactNowPlaying(track: Track, state: PlaybackUiState, onStage: () 
             Spacer(Modifier.height(8.dp))
             TrackActionChips(track)
             Spacer(Modifier.height(4.dp))
-            LyricsSection(track = track, compact = true, modifier = Modifier.weight(1f), onStage = onStage)
+            LyricsSection(track = track, compact = true, short = short, modifier = Modifier.weight(1f), onStage = onStage)
         }
         CompactBottomControls(state)
     }
@@ -438,6 +449,7 @@ private fun LyricsSection(
     compact: Boolean,
     modifier: Modifier = Modifier,
     onStage: (() -> Unit)? = null,
+    short: Boolean = false,
 ) {
     val controller = LocalAppController.current
     val actions = LocalActions.current
@@ -449,7 +461,7 @@ private fun LyricsSection(
     val offset by controller.lyricsOffset.collectAsStateWithLifecycle()
 
     Column(modifier.fillMaxWidth()) {
-        if (!compact) Spacer(Modifier.height(16.dp))
+        if (!compact) Spacer(Modifier.height(if (short) 4.dp else 16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(AppIcons.lyrics, contentDescription = null, tint = C.Accent, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
@@ -478,7 +490,7 @@ private fun LyricsSection(
                 )
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(if (short) 4.dp else 8.dp))
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
@@ -542,7 +554,7 @@ private fun LyricsSection(
                 )
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(if (short) 2.dp else 4.dp))
         val current = lyrics
         when {
             kind == "none" || current == null || current.isEmpty -> {

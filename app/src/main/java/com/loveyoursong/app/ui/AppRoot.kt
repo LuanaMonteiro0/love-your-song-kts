@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,6 +85,9 @@ fun AppRoot(controller: AppController) {
     CompositionLocalProvider(LocalAppController provides controller, LocalActions provides actions) {
         BoxWithConstraints(Modifier.fillMaxSize().background(C.Bg)) {
             val wide = maxWidth >= 840.dp
+            // Telas baixas (celular deitado, multijanela): o layout largo não cabe
+            // verticalmente e a lista precisa de um topo condensado para rolar.
+            val short = LocalConfiguration.current.screenHeightDp < 520
 
             BackHandler(enabled = !wide && !drawerState.isOpen && nav.section == NavSection.NOW_PLAYING) {
                 controller.closeNowPlaying()
@@ -104,7 +108,7 @@ fun AppRoot(controller: AppController) {
                         SidebarContent(modifier = Modifier.width(258.dp).fillMaxHeight())
                         Box(Modifier.width(1.dp).fillMaxHeight().background(C.Border))
                         Box(Modifier.weight(1f).fillMaxHeight()) {
-                            PageContent(section = nav.section, compact = false, onMenu = null)
+                            PageContent(section = nav.section, compact = false, short = short, onMenu = null)
                         }
                     }
                     PlayerBar()
@@ -129,6 +133,7 @@ fun AppRoot(controller: AppController) {
                             PageContent(
                                 section = nav.section,
                                 compact = true,
+                                short = short,
                                 onMenu = { scope.launch { drawerState.open() } },
                             )
                         }
@@ -165,11 +170,11 @@ fun AppRoot(controller: AppController) {
 }
 
 @Composable
-private fun PageContent(section: NavSection, compact: Boolean, onMenu: (() -> Unit)?) {
+private fun PageContent(section: NavSection, compact: Boolean, short: Boolean, onMenu: (() -> Unit)?) {
     when (section) {
-        NavSection.NOW_PLAYING -> NowPlayingPage(compact = compact)
-        NavSection.PLAYLIST -> PlaylistPage(compact = compact, onMenu = onMenu)
-        else -> LibraryPage(compact = compact, onMenu = onMenu)
+        NavSection.NOW_PLAYING -> NowPlayingPage(compact = compact, short = short)
+        NavSection.PLAYLIST -> PlaylistPage(compact = compact, short = short, onMenu = onMenu)
+        else -> LibraryPage(compact = compact, short = short, onMenu = onMenu)
     }
 }
 
