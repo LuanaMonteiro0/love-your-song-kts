@@ -8,13 +8,16 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.loveyoursong.app.core.PlayQueue
 import com.loveyoursong.app.core.PathTools
 import com.loveyoursong.app.core.REPEAT_MODES
 import com.loveyoursong.app.core.RESTART_THRESHOLD_MS
 import com.loveyoursong.app.core.Track
+import com.loveyoursong.app.core.replayGainFactor
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +42,10 @@ data class PlaybackUiState(
     val hasNext: Boolean = false,
     val hasPrevious: Boolean = false,
     val queueCount: Int = 0,
+    val speed: Float = 1f,
+    val skipSilence: Boolean = false,
+    val loopStartMs: Long? = null,
+    val loopEndMs: Long? = null,
 )
 
 /**
@@ -52,6 +59,8 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
     data class ErrorEvent(val code: String) : Event
     data class MissingEvent(val name: String) : Event
     data class PlaybackStartedEvent(val autoplay: Boolean) : Event
+    data class TrackStartedEvent(val key: String) : Event
+    data class SleepTimerFiredEvent(val atTrackEnd: Boolean) : Event
 
     val player: ExoPlayer = ExoPlayer.Builder(context)
         .setAudioAttributes(
@@ -71,13 +80,24 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
     private val _position = MutableStateFlow(0L)
     val position: StateFlow<Long> = _position
 
+    /** Ferramentas de áudio: velocidade, pular silêncio e repetição A–B. */
+    private val _effects = MutableStateFlow(EffectsState())
+    val effects: StateFlow<EffectsState> = _effects
+
+    /** Fila efetiva de reprodução, já resolvida em faixas (para a tela da fila). */
+    private val _queue = MutableStateFlow<List<Track>>(emptyList())
+    val queue: StateFlow<List<Track>> = _queue
+
     private val _events = MutableSharedFlow<Event>(extraBufferCapacity = 32)
     val events: SharedFlow<Event> = _events
 
     var onSettingsChanged: (() -> Unit)? = null
 
+    /** Quando true, pausa ao terminar a faixa atual em vez de avançar (timer "fim da faixa"). */
+    var stopAtEndOnce: Boolean = false
+
     private val knownTracks = HashMap<String, Track>()
-    private var queue: PlayQueue? = null
+    private var playQueue: PlayQueue? = null
     private var currentKey: String? = null
     private var currentTrack: Track? = null
 
@@ -85,8 +105,23 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
     private var repeatSetting = "off"
     private var volumeValue = 85
     private var muted = false
+    private var speedSetting = 1f
+    private var skipSilenceSetting = false
+    private var loopStartMs: Long? = null
+    private var loopEndMs: Long? = null
+    private var trackGainFactor = 1f
+    private var fadeMultiplier = 1f
+    private var fadeJob: Job? = null
+    private var pauseRequested = false
     private var knownDurationMs = 0L
     private val rng = Random.Default
+
+    data class EffectsState(
+        val speed: Float = 1f,
+        val skipSilence: Boolean = false,
+        val loopStartMs: Long? = null,
+        val loopEndMs: Long? = null,
+    )
 
     init {
         player.addListener(object : Player.Listener {
@@ -117,7 +152,14 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
                 delay(100)
                 if (player.isPlaying) {
                     val pos = player.currentPosition
-                    if (pos >= 0 && pos != _position.value) _position.value = pos
+                    val end = loopEndMs
+                    val start = loopStartMs
+                    if (end != null && start != null && pos >= end) {
+                        player.seekTo(start)
+                        _position.value = start
+                    } else if (pos >= 0 && pos != _position.value) {
+                        _position.value = pos
+                    }
                 }
             }
         }
@@ -139,8 +181,9 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
         val keys = tracks.map { it.key }
         val wanted = startPath?.let { PathTools.normalizeKey(it) }
         val start = keys.indexOf(wanted).takeIf { it >= 0 } ?: 0
-        queue = PlayQueue(keys, start, shuffle = shuffleSetting, repeat = repeatSetting, rng = rng)
-        val key = queue?.current ?: return
+        playQueue = PlayQueue(keys, start, shuffle = shuffleSetting, repeat = repeatSetting, rng = rng)
+        resetLoop()
+        val key = playQueue?.current ?: return
         currentKey = key
         loadKey(key, autoplay = true)
         publish()
@@ -154,20 +197,26 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
         volumeValue = volume.coerceIn(0, 100)
         muted = false
         applyVolume()
-        queue = PlayQueue(listOf(track.key), 0, shuffle = shuffleSetting, repeat = repeatSetting, rng = rng)
+        playQueue = PlayQueue(listOf(track.key), 0, shuffle = shuffleSetting, repeat = repeatSetting, rng = rng)
         currentKey = track.key
+        resetLoop()
         loadKey(track.key, autoplay = false, announce = false)
         publish()
     }
 
     /** Aplica ajustes guardados sem tocar nada. */
-    fun applySettings(shuffle: Boolean, repeat: String, volume: Int) {
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun applySettings(shuffle: Boolean, repeat: String, volume: Int, speed: Float = 1f, skipSilence: Boolean = false) {
         shuffleSetting = shuffle
         repeatSetting = if (repeat in REPEAT_MODES) repeat else "off"
         volumeValue = volume.coerceIn(0, 100)
+        speedSetting = if (speed.isNaN()) 1f else speed.coerceIn(0.5f, 2f)
+        skipSilenceSetting = skipSilence
+        runCatching { player.setPlaybackSpeed(speedSetting) }
+        runCatching { player.setSkipSilenceEnabled(skipSilenceSetting) }
         applyVolume()
-        queue?.setShuffle(shuffleSetting)
-        queue?.setRepeat(repeatSetting)
+        playQueue?.setShuffle(shuffleSetting)
+        playQueue?.setRepeat(repeatSetting)
         publish()
     }
 
@@ -183,8 +232,8 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
 
     val currentKeyOrNull: String? get() = currentKey
 
-    fun hasNext(): Boolean = queue?.hasNext() ?: false
-    fun hasPrevious(): Boolean = queue?.hasPrevious() ?: false
+    fun hasNext(): Boolean = playQueue?.hasNext() ?: false
+    fun hasPrevious(): Boolean = playQueue?.hasPrevious() ?: false
 
     fun togglePlayPause() {
         val key = currentKey ?: return
@@ -192,24 +241,95 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
             loadKey(key, autoplay = true)
             return
         }
-        if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) {
-            player.pause()
+        if (player.playWhenReady && !pauseRequested && player.playbackState != Player.STATE_ENDED) {
+            pauseWithFade()
         } else {
+            pauseRequested = false
             if (player.playbackState == Player.STATE_ENDED) {
                 player.seekTo(0)
                 _position.value = 0
             }
+            fadeJob?.cancel()
+            fadeMultiplier = 0f
+            applyVolume()
             player.play()
             _events.tryEmit(PlaybackStartedEvent(autoplay = true))
+            fadeTo(1f, 200L)
         }
     }
 
     fun pause() {
+        fadeJob?.cancel()
+        pauseRequested = false
+        fadeMultiplier = 1f
+        applyVolume()
         player.pause()
         publish()
     }
 
+    /** Fade-out suave seguido de pausa (usado pelo timer para dormir). */
+    fun fadeOutAndPause(durationMs: Long = 2200L, onFaded: (() -> Unit)? = null) {
+        fadeJob?.cancel()
+        pauseRequested = true
+        fadeJob = scope.launch {
+            val start = fadeMultiplier.coerceAtLeast(0.01f)
+            val steps = 22
+            for (i in 1..steps) {
+                fadeMultiplier = (start * (1f - i.toFloat() / steps)).coerceIn(0f, 1f)
+                applyVolume()
+                delay((durationMs / steps).coerceAtLeast(10L))
+            }
+            player.pause()
+            player.playWhenReady = false
+            pauseRequested = false
+            fadeMultiplier = 1f
+            applyVolume()
+            publish()
+            onFaded?.invoke()
+        }
+    }
+
+    private fun pauseWithFade() {
+        fadeJob?.cancel()
+        pauseRequested = true
+        fadeJob = scope.launch {
+            val start = fadeMultiplier.coerceAtLeast(0.01f)
+            val steps = 6
+            for (i in 1..steps) {
+                fadeMultiplier = (start * (1f - i.toFloat() / steps)).coerceIn(0f, 1f)
+                applyVolume()
+                delay(22)
+            }
+            if (!pauseRequested) return@launch
+            player.pause()
+            pauseRequested = false
+            fadeMultiplier = 1f
+            applyVolume()
+            publish()
+        }
+    }
+
+    private fun fadeTo(target: Float, durationMs: Long) {
+        fadeJob?.cancel()
+        fadeJob = scope.launch {
+            if (target < 1f) return@launch
+            val start = fadeMultiplier
+            val steps = 8
+            for (i in 1..steps) {
+                fadeMultiplier = start + (target - start) * (i.toFloat() / steps)
+                applyVolume()
+                delay((durationMs / steps).coerceAtLeast(10L))
+            }
+            fadeMultiplier = target
+            applyVolume()
+            if (target >= 1f) publish()
+        }
+    }
+
     fun stop() {
+        fadeJob?.cancel()
+        fadeMultiplier = 1f
+        applyVolume()
         stopInternal()
         publish()
     }
@@ -218,11 +338,12 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
         player.pause()
         player.stop()
         _position.value = 0
+        resetLoop()
     }
 
     /** Próxima; `manual = true` ignora a repetição de uma música. */
     fun next(manual: Boolean = true) {
-        val q = queue ?: return
+        val q = playQueue ?: return
         val nextKey = q.next(manual = manual) ?: return
         if (nextKey == currentKey) {
             seekTo(0)
@@ -230,12 +351,13 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
             return
         }
         currentKey = nextKey
+        resetLoop()
         loadKey(nextKey, autoplay = true)
         publish()
     }
 
     fun previous() {
-        val q = queue ?: return
+        val q = playQueue ?: return
         if (_position.value > RESTART_THRESHOLD_MS) {
             seekTo(0)
             return
@@ -246,12 +368,80 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
             return
         }
         currentKey = previousKey
+        resetLoop()
         loadKey(previousKey, autoplay = player.playWhenReady || player.isPlaying)
         publish()
     }
 
+    // -- edição da fila -------------------------------------------------------
+
+    /** Toca imediatamente a faixa escolhida na fila. */
+    fun jumpToQueueKey(key: String) {
+        val q = playQueue ?: return
+        if (!q.select(key)) return
+        val track = knownTracks[key] ?: return
+        if (key == currentKey) {
+            if (player.playbackState == Player.STATE_ENDED) seekTo(0)
+            pauseRequested = false
+            fadeJob?.cancel()
+            fadeMultiplier = 0f
+            applyVolume()
+            player.play()
+            fadeTo(1f, 200L)
+            publish()
+            return
+        }
+        register(listOf(track))
+        currentKey = key
+        resetLoop()
+        loadKey(key, autoplay = true)
+        publish()
+    }
+
+    /** Move uma faixa na fila (delta -1 sobe, +1 desce). */
+    fun moveQueueItem(key: String, delta: Int): Boolean {
+        val q = playQueue ?: return false
+        val moved = q.moveKeyBy(key, delta)
+        if (moved) publish()
+        return moved
+    }
+
+    /** Remove uma faixa da fila (a faixa atual não pode ser removida). */
+    fun removeQueueItem(key: String): Boolean {
+        val q = playQueue ?: return false
+        if (key == currentKey) return false
+        val removed = q.removeKey(key)
+        if (removed) publish()
+        return removed
+    }
+
+    /** Enfileira faixas logo depois da atual. Devolve quantas foram adicionadas. */
+    fun addToQueueNext(tracks: List<Track>): Int {
+        if (tracks.isEmpty()) return 0
+        register(tracks)
+        val q = playQueue
+        if (q == null || currentKey == null) {
+            playTracks(tracks, tracks.first().path)
+            return tracks.size
+        }
+        var added = 0
+        for (track in tracks.asReversed()) {
+            if (q.addNext(track.key)) added++
+        }
+        if (added > 0) publish()
+        return added
+    }
+
     private fun handleEnded() {
-        val q = queue ?: run {
+        if (stopAtEndOnce) {
+            stopAtEndOnce = false
+            player.pause()
+            player.playWhenReady = false
+            _events.tryEmit(SleepTimerFiredEvent(atTrackEnd = true))
+            publish()
+            return
+        }
+        val q = playQueue ?: run {
             stopInternal()
             return
         }
@@ -271,6 +461,7 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
             return
         }
         currentKey = nextKey
+        resetLoop()
         loadKey(nextKey, autoplay = true)
     }
 
@@ -310,7 +501,7 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
             "all" -> "one"
             else -> "off"
         }
-        queue?.setRepeat(repeatSetting)
+        playQueue?.setRepeat(repeatSetting)
         publish()
         onSettingsChanged?.invoke()
         return repeatSetting
@@ -318,10 +509,77 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
 
     fun toggleShuffle(): Boolean {
         shuffleSetting = !shuffleSetting
-        queue?.setShuffle(shuffleSetting)
+        playQueue?.setShuffle(shuffleSetting)
         publish()
         onSettingsChanged?.invoke()
         return shuffleSetting
+    }
+
+    fun setShuffle(enabled: Boolean) {
+        if (shuffleSetting != enabled) toggleShuffle()
+    }
+
+    /** Velocidade de reprodução (0,5× a 2,0×). */
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = if (speed.isNaN()) 1f else speed.coerceIn(0.5f, 2f)
+        if (clamped == speedSetting) return
+        speedSetting = clamped
+        runCatching { player.setPlaybackSpeed(clamped) }
+        publish()
+        onSettingsChanged?.invoke()
+    }
+
+    /** Pula trechos de silêncio (quando o formato/decodificador permite). */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun setSkipSilence(enabled: Boolean) {
+        if (skipSilenceSetting == enabled) return
+        skipSilenceSetting = enabled
+        runCatching { player.setSkipSilenceEnabled(enabled) }
+        publish()
+        onSettingsChanged?.invoke()
+    }
+
+    // -- repetição A–B --------------------------------------------------------
+
+    /** Marca o ponto A (posição atual) e limpa o B. */
+    fun markLoopPointA() {
+        loopStartMs = _position.value.coerceAtLeast(0L)
+        loopEndMs = null
+        publishEffects()
+    }
+
+    /** Marca o ponto B; precisa estar pelo menos 0,5 s depois de A. */
+    fun markLoopPointB(): Boolean {
+        val start = loopStartMs ?: return false
+        val pos = _position.value.coerceAtLeast(0L)
+        if (pos <= start + 500L) return false
+        loopEndMs = pos
+        if (_position.value > pos) seekTo(start)
+        publishEffects()
+        if (player.isPlaying && _position.value < start) seekTo(start)
+        return true
+    }
+
+    fun clearLoop() {
+        if (loopStartMs == null && loopEndMs == null) return
+        resetLoop()
+        publishEffects()
+    }
+
+    private fun resetLoop() {
+        loopStartMs = null
+        loopEndMs = null
+    }
+
+    private fun publishEffects() {
+        _effects.value = EffectsState(speedSetting, skipSilenceSetting, loopStartMs, loopEndMs)
+        publish()
+    }
+
+    /** Aplica um ganho ReplayGain em dB (null desliga; ganhos positivos são limitados a 0 dB). */
+    fun setReplayGainDb(gainDb: Float?) {
+        trackGainFactor = replayGainFactor(gainDb)
+        applyVolume()
     }
 
     fun effectiveDuration(): Long {
@@ -332,7 +590,8 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
     }
 
     private fun applyVolume() {
-        player.volume = if (muted) 0f else volumeValue / 100f
+        val base = if (muted) 0f else (volumeValue / 100f) * trackGainFactor * fadeMultiplier.coerceIn(0f, 1f)
+        player.volume = base.coerceIn(0f, 1f)
     }
 
     // -- carregamento ---------------------------------------------------------
@@ -342,7 +601,7 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
         if (track == null) {
             _events.tryEmit(MissingEvent(PathTools.fileName(key)))
             if (autoplay && depth < 500) {
-                val fallback = queue?.next(manual = true)
+                val fallback = playQueue?.next(manual = true)
                 if (fallback != null && fallback != key) {
                     currentKey = fallback
                     loadKey(fallback, autoplay = true, announce = announce, depth = depth + 1)
@@ -363,6 +622,10 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
         currentTrack = track
         knownDurationMs = track.durationMs.coerceAtLeast(0L)
         _position.value = 0
+        fadeJob?.cancel()
+        pauseRequested = false
+        fadeMultiplier = 1f
+        applyVolume()
 
         val uri = if (PathTools.isContentUri(track.path)) Uri.parse(track.path) else Uri.fromFile(File(track.path))
         val metadata = MediaMetadata.Builder()
@@ -377,15 +640,21 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
 
         player.setMediaItem(item)
         player.prepare()
+        player.setPlaybackSpeed(speedSetting)
         player.playWhenReady = autoplay
-        if (autoplay) _events.tryEmit(PlaybackStartedEvent(autoplay = true))
+        if (autoplay) {
+            _events.tryEmit(PlaybackStartedEvent(autoplay = true))
+            _events.tryEmit(TrackStartedEvent(key))
+        }
         publish()
     }
 
     private fun publish() {
-        val q = queue
+        val q = playQueue
         val duration = effectiveDuration()
         if (duration > 0) knownDurationMs = duration
+        val queueItems = q?.orderedItems()?.mapNotNull { knownTracks[it] } ?: emptyList()
+        _queue.value = queueItems
         _state.update {
             PlaybackUiState(
                 track = currentTrack,
@@ -399,7 +668,12 @@ class PlaybackEngine(context: Context, private val scope: CoroutineScope) {
                 hasNext = q?.hasNext() ?: false,
                 hasPrevious = q?.hasPrevious() ?: false,
                 queueCount = q?.count ?: 0,
+                speed = speedSetting,
+                skipSilence = skipSilenceSetting,
+                loopStartMs = loopStartMs,
+                loopEndMs = loopEndMs,
             )
         }
+        _effects.value = EffectsState(speedSetting, skipSilenceSetting, loopStartMs, loopEndMs)
     }
 }

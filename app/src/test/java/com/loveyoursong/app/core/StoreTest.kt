@@ -28,6 +28,13 @@ class StoreTest {
         assertEquals(emptyMap<String, String>(), store.lrcMapView)
         assertEquals(emptyList<String>(), store.favoriteKeys)
         assertEquals(emptyList<Playlist>(), store.playlists)
+        assertEquals("title_asc", store.sortMode)
+        assertEquals(1f, store.playbackSpeed, 0.0001f)
+        assertFalse(store.skipSilence)
+        assertEquals(-1, store.eqPreset)
+        assertFalse(store.replayGain)
+        assertEquals(emptyList<String>(), store.recentKeysView)
+        assertEquals(emptyMap<String, Int>(), store.playCountsView)
     }
 
     @Test
@@ -199,6 +206,92 @@ class StoreTest {
         assertTrue(loaded.deletePlaylist(pid))
         assertFalse(loaded.deletePlaylist(pid))
         assertEquals(listOf("Foco"), loaded.playlists.map { it.name })
+    }
+
+    @Test
+    fun newAudioSettingsAndPlayHistoryRoundtrip() {
+        val path = f("store.json")
+        val store = Store(path)
+        val a = f("a.mp3")
+        val b = f("b.mp3")
+        store.sortMode = "duration_desc"
+        store.playbackSpeed = 1.5f
+        store.skipSilence = true
+        store.eqPreset = 2
+        store.replayGain = true
+        store.recordPlay(a.path)
+        store.recordPlay(b.path)
+        store.recordPlay(a.path)
+        assertTrue(store.save())
+
+        val loaded = Store(path)
+        assertEquals("duration_desc", loaded.sortMode)
+        assertEquals(1.5f, loaded.playbackSpeed, 0.0001f)
+        assertTrue(loaded.skipSilence)
+        assertEquals(2, loaded.eqPreset)
+        assertTrue(loaded.replayGain)
+        assertEquals(listOf(PathTools.normalizeKey(a.path), PathTools.normalizeKey(b.path)), loaded.recentKeysView)
+        assertEquals(2, loaded.playCount(a.path))
+        assertEquals(1, loaded.playCount(b.path))
+        assertEquals(2f, Store(f("clamp.json")).apply { playbackSpeed = 9f }.playbackSpeed, 0.0001f)
+        assertEquals(-1, Store(f("clamp2.json")).apply { eqPreset = -5 }.eqPreset)
+        assertEquals("title_asc", Store(f("clamp3.json")).apply { sortMode = "invalido" }.sortMode)
+    }
+
+    @Test
+    fun recentHistoryCapsAtEightyNewestFirst() {
+        val store = Store(f("recent.json"))
+        for (i in 0 until 85) store.recordPlay(f("m$i.mp3").path)
+        assertEquals(80, store.recentKeysView.size)
+        assertEquals(PathTools.normalizeKey(f("m84.mp3").path), store.recentKeysView.first())
+        assertEquals(PathTools.normalizeKey(f("m5.mp3").path), store.recentKeysView.last())
+        assertEquals(1, store.playCount(f("m0.mp3").path))
+    }
+
+    @Test
+    fun backupExportAndImportRestoreDataAndPreserveScanCache() {
+        val source = Store(f("origem.json"))
+        val folder = f("musicas")
+        source.addFolder(folder.path)
+        val a = f("musicas", "a.mp3")
+        source.setLrc(a.path, f("letras", "a.lrc").path)
+        source.setFavorite(a.path, true)
+        val playlist = source.createPlaylist("Viagem")!!
+        source.addToPlaylist(playlist.id, a.path)
+        source.sortMode = "artist_desc"
+        source.playbackSpeed = 1.25f
+        source.skipSilence = true
+        source.eqPreset = 1
+        source.replayGain = true
+        source.recordPlay(a.path)
+        source.lastTrack = a.path
+        source.setScanCache(mapOf("x" to Track(path = "x", title = "A")))
+        val exported = source.exportBackupJson()
+        assertTrue(exported.contains("\"backup\": true"))
+        assertTrue(exported.contains("Viagem"))
+        assertFalse(exported.contains("scan_cache"))
+        assertFalse(exported.contains("last_track"))
+
+        val target = Store(f("destino.json"))
+        target.addFolder(f("outra").path)
+        target.setScanCache(mapOf("cache" to Track(path = "cache", title = "Cache")))
+        assertTrue(target.importBackupJson(exported))
+        assertEquals("artist_desc", target.sortMode)
+        assertEquals(1.25f, target.playbackSpeed, 0.0001f)
+        assertTrue(target.skipSilence)
+        assertEquals(1, target.eqPreset)
+        assertTrue(target.replayGain)
+        assertTrue(target.isFavorite(a.path))
+        assertEquals("", target.lastTrack)
+        assertEquals(1, target.playCount(a.path))
+        assertEquals(listOf("Viagem"), target.playlists.map { it.name })
+        assertEquals(1, target.scanCacheView.size)
+        assertTrue(target.scanCacheView.containsKey("cache"))
+        assertEquals(1, target.folders.size)
+
+        assertFalse(target.importBackupJson("isto não é json"))
+        assertFalse(target.importBackupJson("{}"))
+        assertFalse(target.importBackupJson("{\"backup\": true}"))
     }
 
     @Test

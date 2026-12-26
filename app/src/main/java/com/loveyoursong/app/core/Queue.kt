@@ -165,6 +165,70 @@ class PlayQueue(
         items.add(path)
     }
 
+    // -- edição da fila -----------------------------------------------------
+
+    /** Chaves na ordem efetiva de reprodução (respeita aleatório e repetição). */
+    fun orderedItems(): List<String> = order.mapNotNull { items.getOrNull(it) }
+
+    /** Posição (na ordem de reprodução) da chave, ou -1. */
+    fun orderIndexOf(path: String): Int {
+        val itemIndex = items.indexOf(path)
+        if (itemIndex < 0) return -1
+        return order.indexOf(itemIndex)
+    }
+
+    /**
+     * Coloca `path` imediatamente depois da faixa atual (ou inicia a fila vazia).
+     * Devolve true se algo mudou.
+     */
+    fun addNext(path: String): Boolean {
+        if (order.isNotEmpty() && path == current) return false
+        var itemIndex = items.indexOf(path)
+        if (itemIndex < 0) {
+            items.add(path)
+            itemIndex = items.size - 1
+        }
+        val currentItem = currentIndex
+        val existingPos = order.indexOf(itemIndex)
+        if (existingPos >= 0) order.removeAt(existingPos)
+        val insertAt = if (currentItem >= 0) {
+            val curPos = order.indexOf(currentItem)
+            if (curPos >= 0) curPos + 1 else order.size
+        } else 0
+        order.add(insertAt.coerceIn(0, order.size), itemIndex)
+        if (currentItem >= 0) {
+            position = order.indexOf(currentItem)
+        } else if (position < 0 || position >= order.size) {
+            position = 0
+        }
+        return true
+    }
+
+    /** Move um item uma posição na ordem de reprodução (`delta` = -1 sobe, +1 desce). */
+    fun moveKeyBy(path: String, delta: Int): Boolean {
+        val from = orderIndexOf(path)
+        if (from < 0 || delta == 0) return false
+        return moveOrderPosition(from, (from + delta).coerceIn(0, order.size - 1))
+    }
+
+    /** Move o item da posição `fromPos` para `toPos` na ordem de reprodução. */
+    fun moveOrderPosition(fromPos: Int, toPos: Int): Boolean {
+        if (fromPos !in order.indices || toPos !in order.indices || fromPos == toPos) return false
+        val currentItem = currentIndex
+        val moving = order.removeAt(fromPos)
+        order.add(toPos.coerceIn(0, order.size), moving)
+        if (currentItem >= 0) position = order.indexOf(currentItem)
+        return true
+    }
+
+    /** Remove uma chave da fila; a faixa atual não pode ser removida por aqui. */
+    fun removeKey(path: String): Boolean {
+        if (path == current) return false
+        val before = items.size
+        remove(path)
+        return items.size != before
+    }
+
     fun remove(path: String) {
         val itemIndex = items.indexOf(path)
         if (itemIndex < 0) return

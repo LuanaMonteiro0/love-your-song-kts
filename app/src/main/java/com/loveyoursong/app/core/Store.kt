@@ -31,6 +31,8 @@ class Store(val path: File) {
     private val lrcMap = LinkedHashMap<String, String>()
     private val lyricsOffsets = LinkedHashMap<String, Int>()
     private val favorites = ArrayList<String>()
+    private val recentKeys = ArrayList<String>()
+    private val playCounts = LinkedHashMap<String, Int>()
     private var scanCache = LinkedHashMap<String, Track>()
 
     var volume: Int = 85
@@ -48,6 +50,25 @@ class Store(val path: File) {
     /** Modo handsfree: mantém a tela acesa enquanto o app está em primeiro plano. */
     var handsFree: Boolean = false
 
+    /** Ordenação da biblioteca (chave de SortMode). */
+    var sortMode: String = SortMode.DEFAULT.key
+        set(value) {
+            field = SortMode.fromKey(value).key
+        }
+
+    /** Velocidade de reprodução (0,5× a 2,0×). */
+    var playbackSpeed: Float = 1f
+        set(value) {
+            field = if (value.isNaN()) 1f else value.coerceIn(0.5f, 2f)
+        }
+
+    var skipSilence: Boolean = false
+    var eqPreset: Int = -1
+        set(value) {
+            field = value.coerceAtLeast(-1)
+        }
+    var replayGain: Boolean = false
+
     var lastTrack: String = ""
         set(value) {
             field = if (value.isBlank()) "" else PathTools.absolutePath(value)
@@ -64,11 +85,18 @@ class Store(val path: File) {
         lrcMap.clear()
         lyricsOffsets.clear()
         favorites.clear()
+        recentKeys.clear()
+        playCounts.clear()
         scanCache = LinkedHashMap()
         volume = 85
         repeat = "off"
         shuffle = false
         handsFree = false
+        sortMode = SortMode.DEFAULT.key
+        playbackSpeed = 1f
+        skipSilence = false
+        eqPreset = -1
+        replayGain = false
         lastTrack = ""
     }
 
@@ -85,7 +113,10 @@ class Store(val path: File) {
         } catch (_: Exception) {
             return
         }
+        applyJson(raw, includeScanCache = true)
+    }
 
+    private fun applyJson(raw: JSONObject, includeScanCache: Boolean) {
         // Pastas
         val rawFolders = raw.opt("folders")
         if (rawFolders is JSONArray) {
@@ -152,20 +183,60 @@ class Store(val path: File) {
         val rawHandsFree = raw.opt("handsfree")
         if (rawHandsFree is Boolean) handsFree = rawHandsFree
 
+        // Ordenação da biblioteca
+        val rawSort = raw.opt("sort")
+        if (rawSort is String) sortMode = rawSort
+
+        // Velocidade / silêncio / equalizador / normalização
+        val rawSpeed = raw.opt("playback_speed")
+        if (rawSpeed is Number) playbackSpeed = rawSpeed.toFloat()
+        val rawSkip = raw.opt("skip_silence")
+        if (rawSkip is Boolean) skipSilence = rawSkip
+        val rawEq = raw.opt("eq_preset")
+        if (rawEq is Number) eqPreset = rawEq.toInt()
+        val rawRg = raw.opt("replay_gain")
+        if (rawRg is Boolean) replayGain = rawRg
+
+        // Tocadas recentemente / mais tocadas
+        val rawRecent = raw.opt("recent")
+        if (rawRecent is JSONArray) {
+            for (i in 0 until rawRecent.length()) {
+                val item = rawRecent.opt(i)
+                if (item is String && item.isNotBlank()) {
+                    val key = PathTools.normalizeKey(item)
+                    if (key !in recentKeys) recentKeys.add(key)
+                }
+            }
+        }
+        val rawCounts = raw.opt("play_counts")
+        if (rawCounts is JSONObject) {
+            val it = rawCounts.keys()
+            while (it.hasNext()) {
+                val key = it.next()
+                val value = rawCounts.opt(key)
+                if (value is Number) {
+                    val count = value.toInt()
+                    if (count > 0) playCounts[PathTools.normalizeKey(key)] = count
+                }
+            }
+        }
+
         // Última faixa
         val rawLast = raw.opt("last_track")
         if (rawLast is String) lastTrack = rawLast
 
         // Cache da varredura
-        val rawCache = raw.opt("scan_cache")
-        if (rawCache is JSONObject) {
-            val it = rawCache.keys()
-            while (it.hasNext()) {
-                val key = it.next()
-                val value = rawCache.opt(key)
-                if (value is JSONObject) {
-                    val track = Track.fromJson(value)
-                    if (track != null) scanCache[key] = track
+        if (includeScanCache) {
+            val rawCache = raw.opt("scan_cache")
+            if (rawCache is JSONObject) {
+                val it = rawCache.keys()
+                while (it.hasNext()) {
+                    val key = it.next()
+                    val value = rawCache.opt(key)
+                    if (value is JSONObject) {
+                        val track = Track.fromJson(value)
+                        if (track != null) scanCache[key] = track
+                    }
                 }
             }
         }
@@ -231,11 +302,72 @@ class Store(val path: File) {
         root.put("repeat", repeat)
         root.put("shuffle", shuffle)
         root.put("handsfree", handsFree)
+        root.put("sort", sortMode)
+        root.put("playback_speed", playbackSpeed.toDouble())
+        root.put("skip_silence", skipSilence)
+        root.put("eq_preset", eqPreset)
+        root.put("replay_gain", replayGain)
         root.put("last_track", lastTrack)
+        root.put("recent", JSONArray(recentKeys))
+        val counts = JSONObject()
+        for ((k, v) in playCounts) counts.put(k, v)
+        root.put("play_counts", counts)
         val cache = JSONObject()
         for ((k, track) in scanCache) cache.put(k, track.toJson())
         root.put("scan_cache", cache)
         return root
+    }
+
+    // -- backup ------------------------------------------------------------
+
+    /** Gera um JSON de backup com favoritas, playlists, letras, ajustes e históricos (sem cache de varredura). */
+    fun exportBackupJson(): String {
+        val root = toJson()
+        root.remove("scan_cache")
+        root.remove("last_track")
+        root.put("app", "love-your-song-kts")
+        root.put("backup", true)
+        root.put("exported_at", System.currentTimeMillis())
+        return root.toString(2)
+    }
+
+    /** Restaura um backup exportado pelo app; devolve false se o texto não for um backup válido. */
+    fun importBackupJson(text: String): Boolean {
+        val raw = try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            return false
+        }
+        val looksLikeBackup = raw.optBoolean("backup", false) || raw.optString("app") == "love-your-song-kts"
+        val hasKnownData = raw.has("favorites") || raw.has("playlists") || raw.has("folders") || raw.has("lrc_map")
+        if (!looksLikeBackup && !hasKnownData) return false
+        if (!hasKnownData) return false
+        val cache = scanCache
+        resetDefaults()
+        try {
+            applyJson(raw, includeScanCache = false)
+        } catch (_: Exception) {
+            return false
+        }
+        scanCache = cache
+        return true
+    }
+
+    // -- histórico local ---------------------------------------------------
+
+    val recentKeysView: List<String> get() = recentKeys.toList()
+    val playCountsView: Map<String, Int> get() = playCounts.toMap()
+
+    fun playCount(audioPath: String): Int = playCounts[PathTools.normalizeKey(audioPath)] ?: 0
+
+    /** Registra uma reprodução: entra no topo das recentes e incrementa o contador. */
+    fun recordPlay(audioPath: String) {
+        val key = PathTools.normalizeKey(audioPath)
+        if (key.isEmpty()) return
+        recentKeys.remove(key)
+        recentKeys.add(0, key)
+        while (recentKeys.size > 80) recentKeys.removeAt(recentKeys.size - 1)
+        playCounts[key] = (playCounts[key] ?: 0) + 1
     }
 
     @Synchronized
