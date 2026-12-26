@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.widget.RemoteViews
+import com.loveyoursong.app.AppController
 import com.loveyoursong.app.LoveYourSongApp
 import com.loveyoursong.app.MainActivity
 import com.loveyoursong.app.R
@@ -24,10 +25,10 @@ object PlayerWidgets {
     const val ACTION_NEXT = "com.loveyoursong.app.widget.NEXT"
     const val ACTION_PREVIOUS = "com.loveyoursong.app.widget.PREVIOUS"
 
-    fun requestUpdate(context: Context) {
+    fun requestUpdate(context: Context, controller: AppController? = null) {
         val appContext = context.applicationContext
         val app = appContext as? LoveYourSongApp ?: return
-        val controller = app.controller
+        val ctrl = controller ?: app.controllerOrNull() ?: return
         val manager = AppWidgetManager.getInstance(appContext)
         val smallComponent = ComponentName(appContext, SmallPlayerWidgetProvider::class.java)
         val mediumComponent = ComponentName(appContext, MediumPlayerWidgetProvider::class.java)
@@ -35,13 +36,13 @@ object PlayerWidgets {
         val mediumIds = manager.getAppWidgetIds(mediumComponent)
         if (smallIds.isEmpty() && mediumIds.isEmpty()) return
 
-        val state = controller.engine.state.value
+        val state = ctrl.engine.state.value
         val track = state.track
         Thread {
             runCatching {
                 val cover = track?.let { t ->
                     runCatching {
-                        synchronized(controller.covers) { controller.covers.cover(t, 240) }
+                        synchronized(ctrl.covers) { ctrl.covers.cover(t, 240) }
                     }.getOrNull()
                 }
                 if (smallIds.isNotEmpty()) {

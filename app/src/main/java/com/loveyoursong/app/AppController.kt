@@ -198,7 +198,7 @@ class AppController(val app: Application) {
                 if (key != lastWidgetKey || st.isPlaying != lastWidgetPlaying) {
                     lastWidgetKey = key
                     lastWidgetPlaying = st.isPlaying
-                    PlayerWidgets.requestUpdate(app)
+                    PlayerWidgets.requestUpdate(app, this@AppController)
                 }
             }
         }
@@ -1272,7 +1272,7 @@ class AppController(val app: Application) {
         recomputeLyricsStates()
         refreshCurrentLyrics()
         applyReplayGainFor(engine.state.value.track)
-        PlayerWidgets.requestUpdate(app)
+        PlayerWidgets.requestUpdate(app, this)
         startScan()
     }
 
