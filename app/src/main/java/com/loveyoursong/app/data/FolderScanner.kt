@@ -6,9 +6,11 @@ import android.provider.DocumentsContract
 import com.loveyoursong.app.core.FOLDER_COVER_EXTENSIONS
 import com.loveyoursong.app.core.FOLDER_COVER_NAMES
 import com.loveyoursong.app.core.PathTools
+import com.loveyoursong.app.core.SortMode
 import com.loveyoursong.app.core.Track
 import com.loveyoursong.app.core.compareNatural
 import com.loveyoursong.app.core.isSupportedAudio
+import com.loveyoursong.app.core.sortTracks
 import com.loveyoursong.app.core.splitArtistTitle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -135,16 +137,11 @@ class FolderScanner(private val context: Context) {
             if (state != "none") sidecarByKey[key] = Sidecar(uri, state)
         }
 
-        val tracks = cache.values.sortedWith(Comparator { a, b ->
-            compareNatural(
-                a.title.ifBlank { PathTools.fileStem(a.path) },
-                b.title.ifBlank { PathTools.fileStem(b.path) },
-            )
-        })
+        val sortedTracks = sortTracks(cache.values.toList(), SortMode.TITLE_ASC)
 
         onProgress(total, total)
         Result(
-            tracks = tracks,
+            tracks = sortedTracks,
             cache = cache,
             sidecars = sidecarByKey,
             folderCovers = folderCovers,

@@ -30,6 +30,9 @@ fun formatTotalTime(ms: Long): String {
     return "${max(0L, ms) / 1000} s"
 }
 
+private val WHITESPACE_RE = Regex("\\s+")
+private val NATURAL_PART_RE = Regex("\\d+|\\D+")
+
 /** Minúsculas e sem acentos, para busca e ordenação amigáveis em português. */
 fun normalizeText(text: String?): String {
     if (text.isNullOrEmpty()) return ""
@@ -42,7 +45,7 @@ fun normalizeText(text: String?): String {
             }
         }
     }
-    return stripped.lowercase(Locale.ROOT).trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+    return stripped.lowercase(Locale.ROOT).trim().split(WHITESPACE_RE).filter { it.isNotEmpty() }.joinToString(" ")
 }
 
 /** Parte de uma chave de ordenação natural: números valem menos que textos. */
@@ -60,7 +63,7 @@ fun naturalKey(text: String?): List<NaturalPart> {
     val normalized = normalizeText(text)
     if (normalized.isEmpty()) return emptyList()
     val result = ArrayList<NaturalPart>()
-    for (match in Regex("\\d+|\\D+").findAll(normalized)) {
+    for (match in NATURAL_PART_RE.findAll(normalized)) {
         val part = match.value
         if (part.isEmpty()) continue
         if (part.all { it.isDigit() }) {
@@ -73,15 +76,18 @@ fun naturalKey(text: String?): List<NaturalPart> {
     return result
 }
 
-fun compareNatural(a: String?, b: String?): Int {
-    val ka = naturalKey(a)
-    val kb = naturalKey(b)
+fun compareNaturalKeys(ka: List<NaturalPart>, kb: List<NaturalPart>): Int {
     val n = minOf(ka.size, kb.size)
     for (i in 0 until n) {
         val c = ka[i].compareTo(kb[i])
         if (c != 0) return c
     }
     return ka.size.compareTo(kb.size)
+}
+
+fun compareNatural(a: String?, b: String?): Int {
+    if (a == b) return 0
+    return compareNaturalKeys(naturalKey(a), naturalKey(b))
 }
 
 val NATURAL_ORDER: Comparator<String?> = Comparator { a, b -> compareNatural(a, b) }

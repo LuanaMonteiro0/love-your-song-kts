@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -43,7 +44,9 @@ fun PlaylistPage(compact: Boolean, onMenu: (() -> Unit)?) {
     val libTracks by controller.tracks.collectAsStateWithLifecycle()
     val favorites by controller.favorites.collectAsStateWithLifecycle()
     val lrcStates by controller.lrcStates.collectAsStateWithLifecycle()
-    val playback by controller.engine.state.collectAsStateWithLifecycle()
+    val playbackState = controller.engine.state.collectAsStateWithLifecycle()
+    val currentTrackKey by remember(playbackState) { derivedStateOf { playbackState.value.track?.key } }
+    val isPlaying by remember(playbackState) { derivedStateOf { playbackState.value.isPlaying } }
     val hp = if (compact) 16.dp else 28.dp
     val dragThreshold = with(LocalDensity.current) { 64.dp.toPx() }
 
@@ -136,8 +139,8 @@ fun PlaylistPage(compact: Boolean, onMenu: (() -> Unit)?) {
                     itemsIndexed(tracks, key = { _, track -> track.key }) { index, track ->
                         TrackRow(
                             track = track,
-                            isCurrent = playback.track?.key == track.key,
-                            isPlaying = playback.isPlaying,
+                            isCurrent = currentTrackKey == track.key,
+                            isPlaying = isPlaying,
                             isFavorite = track.key in favorites,
                             lrcKind = lrcStates[track.key],
                             onPlay = { controller.playPlaylist(playlist.id, track.path) },

@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,10 +55,6 @@ import com.loveyoursong.app.core.Track
 import com.loveyoursong.app.core.filterTracks
 import com.loveyoursong.app.core.formatTime
 import com.loveyoursong.app.core.formatTotalTime
-import com.loveyoursong.app.core.groupTracksByAlbum
-import com.loveyoursong.app.core.isUnknownArtist
-import com.loveyoursong.app.core.sortTracks
-import com.loveyoursong.app.playback.PlaybackUiState
 
 /** Página principal da biblioteca (também usada por Álbuns, Favoritas e Pasta). */
 @Composable
@@ -73,8 +70,6 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
     val albumView by controller.albumView.collectAsStateWithLifecycle()
     val selectedAlbumKey by controller.selectedAlbumKey.collectAsStateWithLifecycle()
     val scanning by controller.scanning.collectAsStateWithLifecycle()
-    val progress by controller.scanProgress.collectAsStateWithLifecycle()
-    val counts by controller.scanCounts.collectAsStateWithLifecycle()
     val firstScanDone by controller.firstScanDone.collectAsStateWithLifecycle()
     val folders by controller.folders.collectAsStateWithLifecycle()
     val sortMode by controller.sortMode.collectAsStateWithLifecycle()
@@ -92,27 +87,34 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
         selectedKeys = emptySet()
     }
 
-    val scopeTracks = remember(allTracks, folder) {
-        if (folder == null) allTracks else allTracks.filter { PathTools.isUnder(it.path, folder) }
+    val scopeTracks = remember(allTracks, folder) { controller.scopeTracksFor(folder) }
+    // Lista base (pasta + busca) reaproveitada pelos chips e pelas abas de faixas/álbuns.
+    val base = remember(allTracks, folder, query) { controller.libraryBaseTracks(folder, query) }
+    val sortedLibrary = remember(allTracks, folder, filter, favorites, lrcStates, query, sortMode) {
+        controller.sortedLibraryTracks(folder, query)
     }
-    val visible = remember(section, allTracks, folder, filter, favorites, lrcStates, query, sortMode, recentKeys, playCounts) {
-        when (section) {
-            NavSection.RECENT -> filterTracks(controller.recentTracks(), null, filter, favorites, lrcStates, query)
-            NavSection.TOP_PLAYED -> filterTracks(controller.mostPlayedTracks(), null, filter, favorites, lrcStates, query)
-            NavSection.PLAYLIST -> emptyList()
-            else -> sortTracks(filterTracks(allTracks, folder, filter, favorites, lrcStates, query), sortMode)
+    val visible = when (section) {
+        NavSection.RECENT -> remember(allTracks, recentKeys, filter, favorites, lrcStates, query) {
+            filterTracks(controller.recentTracks(), null, filter, favorites, lrcStates, query)
         }
-    }
-    val albums = remember(visible) { groupTracksByAlbum(visible) }
-    val detailAlbum = remember(albums, selectedAlbumKey, albumView) {
-        if (albumView == AlbumViewMode.DETAIL) albums.firstOrNull { it.key == selectedAlbumKey } else null
+        NavSection.TOP_PLAYED -> remember(allTracks, playCounts, filter, favorites, lrcStates, query) {
+            filterTracks(controller.mostPlayedTracks(), null, filter, favorites, lrcStates, query)
+        }
+        NavSection.PLAYLIST -> emptyList()
+        else -> sortedLibrary
     }
     val showAlbums = when (section) {
         NavSection.ALBUMS -> true
         NavSection.LIBRARY, NavSection.FOLDER -> albumView == AlbumViewMode.ALBUMS || albumView == AlbumViewMode.DETAIL
         else -> false
     }
-    val scopeAlbums = remember(scopeTracks) { groupTracksByAlbum(scopeTracks) }
+    val albums = remember(visible, showAlbums, section, filter, query, folder) {
+        if (showAlbums) controller.currentAlbums() else emptyList()
+    }
+    val detailAlbum = remember(albums, selectedAlbumKey, albumView) {
+        if (albumView == AlbumViewMode.DETAIL) albums.firstOrNull { it.key == selectedAlbumKey } else null
+    }
+    val librarySubtitle = remember(allTracks, folder) { controller.librarySummary(folder) }
 
     val title: String
     val subtitle: String
@@ -129,7 +131,7 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
         }
         NavSection.FOLDER -> {
             title = folder?.let { PathTools.folderDisplayName(PathTools.folderKeyOfFolder(it)) } ?: "Pasta"
-            subtitle = libraryCounts(scopeTracks, scopeAlbums)
+            subtitle = librarySubtitle
         }
         NavSection.RECENT -> {
             val n = visible.size
@@ -143,7 +145,7 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
         }
         else -> {
             title = "Biblioteca"
-            subtitle = if (scopeTracks.isEmpty()) "Sua coleção de músicas" else libraryCounts(scopeTracks, scopeAlbums)
+            subtitle = if (scopeTracks.isEmpty()) "Sua coleção de músicas" else librarySubtitle
         }
     }
 
@@ -170,12 +172,6 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
             } else if (folders.isNotEmpty()) {
                 IconBtn(AppIcons.repeat, "Atualizar biblioteca", { controller.startScan() }, tint = C.Muted, size = 38.dp, iconSize = 18.dp)
             }
-        }
-
-        val base = remember(allTracks, folder, favorites, lrcStates, query) {
-            if (section == NavSection.LIBRARY || section == NavSection.FOLDER) {
-                filterTracks(allTracks, folder, FilterMode.ALL, favorites, lrcStates, query)
-            } else emptyList()
         }
 
         val hasLibrary = allTracks.isNotEmpty()
@@ -308,7 +304,7 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
             val trackCols = if (maxWidth >= 980.dp) 2 else 1
 
             when {
-                !firstScanDone && allTracks.isEmpty() -> ScanningState(progress, counts, hp = 0.dp)
+                !firstScanDone && allTracks.isEmpty() -> ScanningState(hp = 0.dp)
                 folders.isEmpty() -> EmptyState(
                     icon = AppIcons.folderPlus,
                     title = "Sua biblioteca está vazia",
@@ -317,7 +313,7 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
                     actionIcon = AppIcons.folderPlus,
                     onAction = actions.pickFolder,
                 )
-                allTracks.isEmpty() && scanning -> ScanningState(progress, counts, hp = 0.dp)
+                allTracks.isEmpty() && scanning -> ScanningState(hp = 0.dp)
                 allTracks.isEmpty() -> EmptyState(
                     icon = AppIcons.music,
                     title = "Nenhuma música encontrada",
@@ -408,24 +404,11 @@ fun PageHeader(
 private fun hasLibraryForSort(section: NavSection, tracks: List<Track>): Boolean =
     tracks.isNotEmpty() && (section == NavSection.LIBRARY || section == NavSection.FOLDER || section == NavSection.FAVORITES)
 
-private fun libraryCounts(tracks: List<Track>, albums: List<AlbumGroup>): String {
-    val n = tracks.size
-    val artists = tracks.asSequence()
-        .map { it.artist.trim() }
-        .filter { it.isNotEmpty() && !isUnknownArtist(it) }
-        .map { it.lowercase() }
-        .distinct()
-        .count()
-    val a = albums.size
-    return buildString {
-        append("$n ${plural(n, "música", "músicas")}")
-        if (artists > 0) append(" · $artists ${plural(artists, "artista", "artistas")}")
-        append(" · $a ${plural(a, "álbum", "álbuns")}")
-    }
-}
-
 @Composable
-private fun ScanningState(progress: Float, counts: Pair<Int, Int>, hp: Dp) {
+private fun ScanningState(hp: Dp) {
+    val controller = LocalAppController.current
+    val progress by controller.scanProgress.collectAsStateWithLifecycle()
+    val counts by controller.scanCounts.collectAsStateWithLifecycle()
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = hp, vertical = 36.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -523,7 +506,9 @@ fun TrackList(
     val controller = LocalAppController.current
     val favorites by controller.favorites.collectAsStateWithLifecycle()
     val lrcStates by controller.lrcStates.collectAsStateWithLifecycle()
-    val playback by controller.engine.state.collectAsStateWithLifecycle()
+    val playbackState = controller.engine.state.collectAsStateWithLifecycle()
+    val currentTrackKey by remember(playbackState) { derivedStateOf { playbackState.value.track?.key } }
+    val isPlaying by remember(playbackState) { derivedStateOf { playbackState.value.isPlaying } }
     val effectiveCols = if (numbered) 1 else cols.coerceAtLeast(1)
     val rows = remember(tracks, effectiveCols) { tracks.chunked(effectiveCols) }
     LazyColumn(
@@ -536,8 +521,8 @@ fun TrackList(
                 val track = row[0]
                 TrackRow(
                     track = track,
-                    isCurrent = playback.track?.key == track.key,
-                    isPlaying = playback.isPlaying,
+                    isCurrent = currentTrackKey == track.key,
+                    isPlaying = isPlaying,
                     isFavorite = track.key in favorites,
                     lrcKind = lrcStates[track.key],
                     onPlay = { onPlay(track) },
@@ -554,8 +539,8 @@ fun TrackList(
                     row.forEach { track ->
                         TrackRow(
                             track = track,
-                            isCurrent = playback.track?.key == track.key,
-                            isPlaying = playback.isPlaying,
+                            isCurrent = currentTrackKey == track.key,
+                            isPlaying = isPlaying,
                             isFavorite = track.key in favorites,
                             lrcKind = lrcStates[track.key],
                             onPlay = { onPlay(track) },
@@ -580,7 +565,9 @@ private fun AlbumDetail(album: AlbumGroup, compact: Boolean, onPlayTrack: (Track
     val controller = LocalAppController.current
     val favorites by controller.favorites.collectAsStateWithLifecycle()
     val lrcStates by controller.lrcStates.collectAsStateWithLifecycle()
-    val playback by controller.engine.state.collectAsStateWithLifecycle()
+    val playbackState = controller.engine.state.collectAsStateWithLifecycle()
+    val currentTrackKey by remember(playbackState) { derivedStateOf { playbackState.value.track?.key } }
+    val isPlaying by remember(playbackState) { derivedStateOf { playbackState.value.isPlaying } }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp),
@@ -618,8 +605,8 @@ private fun AlbumDetail(album: AlbumGroup, compact: Boolean, onPlayTrack: (Track
         itemsIndexed(album.tracks) { index, track ->
             TrackRow(
                 track = track,
-                isCurrent = playback.track?.key == track.key,
-                isPlaying = playback.isPlaying,
+                isCurrent = currentTrackKey == track.key,
+                isPlaying = isPlaying,
                 isFavorite = track.key in favorites,
                 lrcKind = lrcStates[track.key],
                 onPlay = { onPlayTrack(track) },

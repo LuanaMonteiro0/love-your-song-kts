@@ -33,9 +33,17 @@ data class Track(
     val size: Long = 0L,
     val mtime: Long = 0L,
 ) {
-    val key: String get() = PathTools.normalizeKey(path)
-    val folder: String get() = PathTools.folderKey(path)
-    val stem: String get() = PathTools.fileStem(path)
+    val key: String by lazy { PathTools.normalizeKey(path) }
+    val folder: String by lazy { PathTools.folderKey(path) }
+    val fileName: String by lazy { PathTools.fileName(path) }
+    val stem: String by lazy {
+        val dot = fileName.lastIndexOf('.')
+        if (dot > 0) fileName.substring(0, dot) else fileName
+    }
+
+    private val searchBlobCache: String by lazy {
+        normalizeText("$title $artist $album $stem")
+    }
 
     val formatLabel: String
         get() {
@@ -47,7 +55,7 @@ data class Track(
             return parts.joinToString(" · ")
         }
 
-    fun searchBlob(): String = normalizeText("$title $artist $album ${PathTools.fileStem(path)}")
+    fun searchBlob(): String = searchBlobCache
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("path", path)
@@ -156,59 +164,79 @@ fun albumKey(track: Track): String {
     return "folder:${PathTools.normalizeKey(track.folder)}"
 }
 
+private val UNKNOWN_ARTIST_KEYS = setOf("", "artista desconhecido", "unknown artist")
+
 private fun summarizeArtist(tracks: List<Track>): String {
     val artists = LinkedHashMap<String, String>()
     for (track in tracks) {
         val name = track.artist.trim()
-        if (isUnknownArtist(name)) continue
-        artists.putIfAbsent(normalizeText(name), name)
+        if (name.isEmpty()) continue
+        val norm = normalizeText(name)
+        if (norm in UNKNOWN_ARTIST_KEYS) continue
+        artists.putIfAbsent(norm, name)
     }
     if (artists.isEmpty()) return UNKNOWN_ARTIST
     if (artists.size == 1) return artists.values.first()
     return VARIOUS_ARTISTS
 }
 
-private val TRACK_ORDER: Comparator<Track> = Comparator { a, b ->
-    val na = maxOf(0, a.trackNo)
-    val nb = maxOf(0, b.trackNo)
-    val aHas = if (na > 0) 0 else 1
-    val bHas = if (nb > 0) 0 else 1
-    if (aHas != bHas) return@Comparator aHas - bHas
-    if (na != nb) return@Comparator na - nb
-    var c = compareNatural(a.title.ifBlank { PathTools.fileStem(a.path) }, b.title.ifBlank { PathTools.fileStem(b.path) })
+private class AlbumTrackEntry(val track: Track) {
+    val number = maxOf(0, track.trackNo)
+    val numberRank = if (number > 0) 0 else 1
+    val titleKey = naturalKey(track.title.ifBlank { track.stem })
+    val fileNameKey = naturalKey(track.fileName)
+}
+
+private val ALBUM_TRACK_ORDER = Comparator<AlbumTrackEntry> { a, b ->
+    var c = a.numberRank - b.numberRank
     if (c != 0) return@Comparator c
-    c = compareNatural(PathTools.fileName(a.path), PathTools.fileName(b.path))
-    c
+    c = a.number.compareTo(b.number)
+    if (c != 0) return@Comparator c
+    c = compareNaturalKeys(a.titleKey, b.titleKey)
+    if (c != 0) return@Comparator c
+    compareNaturalKeys(a.fileNameKey, b.fileNameKey)
+}
+
+private data class AlbumSortEntry(
+    val album: AlbumGroup,
+    val titleKey: List<NaturalPart>,
+    val artistKey: List<NaturalPart>,
+)
+
+private val ALBUM_ORDER = Comparator<AlbumSortEntry> { a, b ->
+    var c = compareNaturalKeys(a.titleKey, b.titleKey)
+    if (c != 0) return@Comparator c
+    c = compareNaturalKeys(a.artistKey, b.artistKey)
+    if (c != 0) return@Comparator c
+    a.album.key.compareTo(b.album.key)
 }
 
 /**
  * Agrupa as faixas por álbum, ordenando álbuns e faixas de forma natural.
  * Faixas sem a etiqueta `album` são agrupadas pela pasta onde estão. Se um
  * álbum tiver artistas diferentes, o subtítulo vira "Vários artistas".
+ *
+ * As chaves naturais são calculadas uma vez por faixa/álbum (antes eram
+ * recalculadas em cada comparação), mantendo a navegação fluida em bibliotecas grandes.
  */
 fun groupTracksByAlbum(tracks: List<Track>): List<AlbumGroup> {
     val buckets = LinkedHashMap<String, MutableList<Track>>()
     for (track in tracks) {
         buckets.getOrPut(albumKey(track)) { ArrayList() }.add(track)
     }
-    val albums = ArrayList<AlbumGroup>(buckets.size)
+    val sortedAlbums = ArrayList<AlbumSortEntry>(buckets.size)
     for ((key, grouped) in buckets) {
-        val ordered = grouped.sortedWith(TRACK_ORDER)
-        albums.add(
-            AlbumGroup(
-                key = key,
-                title = albumTitle(ordered.first()),
-                artist = summarizeArtist(ordered),
-                tracks = ordered,
-            )
+        val entries = grouped.mapTo(ArrayList(grouped.size)) { AlbumTrackEntry(it) }
+        entries.sortWith(ALBUM_TRACK_ORDER)
+        val ordered = entries.map { it.track }
+        val album = AlbumGroup(
+            key = key,
+            title = albumTitle(ordered.first()),
+            artist = summarizeArtist(ordered),
+            tracks = ordered,
         )
+        sortedAlbums.add(AlbumSortEntry(album, naturalKey(album.title), naturalKey(album.artist)))
     }
-    albums.sortWith(Comparator { a, b ->
-        var c = compareNatural(a.title, b.title)
-        if (c != 0) return@Comparator c
-        c = compareNatural(a.artist, b.artist)
-        if (c != 0) return@Comparator c
-        a.key.compareTo(b.key)
-    })
-    return albums
+    sortedAlbums.sortWith(ALBUM_ORDER)
+    return sortedAlbums.map { it.album }
 }

@@ -36,8 +36,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -189,9 +187,8 @@ private fun Backdrop(track: Track) {
                 bitmap = bmp,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(46.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle),
+                alpha = 0.92f,
+                modifier = Modifier.fillMaxSize(),
             )
         }
         Box(

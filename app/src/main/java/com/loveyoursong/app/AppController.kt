@@ -26,6 +26,7 @@ import com.loveyoursong.app.core.filterTracks
 import com.loveyoursong.app.core.findSameMusic
 import com.loveyoursong.app.core.groupTracksByAlbum
 import com.loveyoursong.app.core.isSupportedAudio
+import com.loveyoursong.app.core.isUnknownArtist
 import com.loveyoursong.app.core.sortTracks
 import com.loveyoursong.app.data.CoverRepository
 import com.loveyoursong.app.data.FolderScanner
@@ -223,9 +224,7 @@ class AppController(val app: Application) {
         // 1) Mostra instantaneamente a biblioteca guardada no cache da última varredura.
         val cached = store.scanCacheView.values
             .filter { track -> isSupportedAudio(track.path) && store.folders.any { PathTools.isUnder(track.path, it) } }
-            .sortedWith(Comparator { a, b ->
-                compareNatural(a.title.ifBlank { PathTools.fileStem(a.path) }, b.title.ifBlank { PathTools.fileStem(b.path) })
-            })
+            .let { sortTracks(it, SortMode.TITLE_ASC) }
         if (cached.isNotEmpty()) {
             applyTracks(cached)
             maybeRestoreLastTrack(scanFinished = false)
@@ -574,11 +573,7 @@ class AppController(val app: Application) {
     }
 
     fun openAlbum(key: String) {
-        val exists = currentAlbums().any { it.key == key }
-        if (!exists) {
-            toast("Álbum não encontrado.", ToastKind.INFO)
-            return
-        }
+        if (key.isEmpty()) return
         selectedAlbumKey.value = key
         albumView.value = AlbumViewMode.DETAIL
     }
@@ -608,8 +603,7 @@ class AppController(val app: Application) {
     }
 
     fun visibleTracks(): List<Track> {
-        val section = nav.value.section
-        val base = when (section) {
+        return when (nav.value.section) {
             NavSection.RECENT -> filterTracks(
                 tracks = recentTracks(),
                 folder = null,
@@ -626,22 +620,172 @@ class AppController(val app: Application) {
                 lrcStates = lrcStates.value,
                 query = searchQuery.value,
             )
-            else -> filterTracks(
+            NavSection.PLAYLIST -> filterTracks(
                 tracks = tracks.value,
-                folder = activeFolder(),
+                folder = null,
                 filter = filterMode.value,
                 favoriteKeys = favorites.value,
                 lrcStates = lrcStates.value,
                 query = searchQuery.value,
             )
-        }
-        return when (section) {
-            NavSection.PLAYLIST, NavSection.RECENT, NavSection.TOP_PLAYED -> base
-            else -> sortTracks(base, sortMode.value)
+            else -> sortedLibraryTracks(activeFolder(), searchQuery.value)
         }
     }
 
-    fun currentAlbums(): List<AlbumGroup> = groupTracksByAlbum(visibleTracks())
+    private var allAlbumsSource: List<Track>? = null
+    private var allAlbumsCache: List<AlbumGroup> = emptyList()
+
+    /** Álbuns da biblioteca inteira, em cache enquanto a lista de faixas não muda. */
+    fun allAlbums(): List<AlbumGroup> {
+        val source = tracks.value
+        if (allAlbumsSource === source) return allAlbumsCache
+        val result = groupTracksByAlbum(source)
+        allAlbumsSource = source
+        allAlbumsCache = result
+        return result
+    }
+
+    private var scopedTracksSource: List<Track>? = null
+    private var scopedTracksFolder: String? = null
+    private var scopedTracksCache: List<Track> = emptyList()
+
+    /** Faixas da pasta informada (ou da biblioteca inteira), em cache enquanto nada muda. */
+    fun scopeTracksFor(folder: String?): List<Track> {
+        val source = tracks.value
+        if (scopedTracksSource === source && scopedTracksFolder == folder) return scopedTracksCache
+        val parentKey = folder?.let { PathTools.folderKeyOfFolder(it) }
+        val result = if (parentKey == null) source
+        else source.filter { PathTools.folderContains(parentKey, it.folder) }
+        scopedTracksSource = source
+        scopedTracksFolder = folder
+        scopedTracksCache = result
+        return result
+    }
+
+    private var scopedAlbumsTracks: List<Track>? = null
+    private var scopedAlbumsCache: List<AlbumGroup> = emptyList()
+
+    /** Álbuns das faixas da pasta/escopo atual (reaproveita o cache global quando não há pasta). */
+    fun scopeAlbumsFor(folder: String?): List<AlbumGroup> {
+        if (folder == null) return allAlbums()
+        val scoped = scopeTracksFor(folder)
+        if (scopedAlbumsTracks === scoped) return scopedAlbumsCache
+        val result = groupTracksByAlbum(scoped)
+        scopedAlbumsTracks = scoped
+        scopedAlbumsCache = result
+        return result
+    }
+
+    private var libraryBaseSource: List<Track>? = null
+    private var libraryBaseFolder: String? = null
+    private var libraryBaseQuery: String? = null
+    private var libraryBaseCache: List<Track> = emptyList()
+
+    /** Faixas filtradas por pasta e busca, sem filtro de favoritas/letra nem ordenação. */
+    fun libraryBaseTracks(folder: String?, query: String): List<Track> {
+        val source = tracks.value
+        if (libraryBaseSource === source && libraryBaseFolder == folder && libraryBaseQuery == query) {
+            return libraryBaseCache
+        }
+        val result = filterTracks(source, folder, FilterMode.ALL, emptySet(), emptyMap(), query)
+        libraryBaseSource = source
+        libraryBaseFolder = folder
+        libraryBaseQuery = query
+        libraryBaseCache = result
+        return result
+    }
+
+    private var sortedBaseSource: List<Track>? = null
+    private var sortedFilter: FilterMode? = null
+    private var sortedFavoritesSource: Set<String>? = null
+    private var sortedLrcSource: Map<String, String>? = null
+    private var sortedMode: SortMode? = null
+    private var sortedLibraryCache: List<Track> = emptyList()
+
+    /** Lista principal da biblioteca (pasta + filtro + busca + ordenação), com cache entre telas. */
+    fun sortedLibraryTracks(folder: String?, query: String): List<Track> {
+        val base = libraryBaseTracks(folder, query)
+        val currentFilter = filterMode.value
+        val currentFavorites = favorites.value
+        val currentLrc = lrcStates.value
+        val currentMode = sortMode.value
+        val extraSame = when (currentFilter) {
+            FilterMode.ALL -> true
+            FilterMode.FAVORITES -> sortedFavoritesSource === currentFavorites
+            FilterMode.WITH_LYRICS, FilterMode.WITHOUT_LYRICS -> sortedLrcSource === currentLrc
+        }
+        if (sortedBaseSource === base && sortedFilter == currentFilter && sortedMode == currentMode && extraSame) {
+            return sortedLibraryCache
+        }
+        val filtered = when (currentFilter) {
+            FilterMode.ALL -> base
+            FilterMode.FAVORITES -> base.filter { it.key in currentFavorites }
+            FilterMode.WITH_LYRICS -> base.filter { it.key in currentLrc }
+            FilterMode.WITHOUT_LYRICS -> base.filter { it.key !in currentLrc }
+        }
+        val result = sortTracks(filtered, currentMode)
+        sortedBaseSource = base
+        sortedFilter = currentFilter
+        sortedFavoritesSource = currentFavorites
+        sortedLrcSource = currentLrc
+        sortedMode = currentMode
+        sortedLibraryCache = result
+        return result
+    }
+
+    private var currentAlbumsTracks: List<Track>? = null
+    private var currentAlbumsCache: List<AlbumGroup> = emptyList()
+
+    fun albumsForTracks(source: List<Track>): List<AlbumGroup> {
+        if (currentAlbumsTracks === source) return currentAlbumsCache
+        val result = groupTracksByAlbum(source)
+        currentAlbumsTracks = source
+        currentAlbumsCache = result
+        return result
+    }
+
+    fun currentAlbums(): List<AlbumGroup> {
+        val section = nav.value.section
+        return when (section) {
+            NavSection.LIBRARY, NavSection.ALBUMS, NavSection.FAVORITES, NavSection.FOLDER -> {
+                val folder = activeFolder()
+                if (filterMode.value == FilterMode.ALL && searchQuery.value.isBlank() && section != NavSection.FAVORITES) {
+                    scopeAlbumsFor(folder)
+                } else {
+                    albumsForTracks(sortedLibraryTracks(folder, searchQuery.value))
+                }
+            }
+            else -> groupTracksByAlbum(visibleTracks())
+        }
+    }
+
+    private var summaryTracksSource: List<Track>? = null
+    private var summaryAlbumsSource: List<AlbumGroup>? = null
+    private var summaryCache: String = ""
+
+    /** Texto "N músicas · A artistas · B álbuns" da biblioteca ou de uma pasta. */
+    fun librarySummary(folder: String?): String {
+        val scoped = scopeTracksFor(folder)
+        val albums = scopeAlbumsFor(folder)
+        if (summaryTracksSource === scoped && summaryAlbumsSource === albums) return summaryCache
+        val n = scoped.size
+        val artists = scoped.asSequence()
+            .map { it.artist.trim() }
+            .filter { it.isNotEmpty() && !isUnknownArtist(it) }
+            .map { it.lowercase() }
+            .distinct()
+            .count()
+        val a = albums.size
+        val text = buildString {
+            append("$n ${if (n == 1) "música" else "músicas"}")
+            if (artists > 0) append(" · $artists ${if (artists == 1) "artista" else "artistas"}")
+            append(" · $a ${if (a == 1) "álbum" else "álbuns"}")
+        }
+        summaryTracksSource = scoped
+        summaryAlbumsSource = albums
+        summaryCache = text
+        return text
+    }
 
     fun currentAlbum(): AlbumGroup? {
         val key = selectedAlbumKey.value ?: return null
@@ -650,7 +794,10 @@ class AppController(val app: Application) {
 
     fun favoriteCount(): Int = tracks.value.count { it.key in favorites.value }
 
-    fun folderCount(folder: String): Int = tracks.value.count { PathTools.isUnder(it.path, folder) }
+    fun folderCount(folder: String): Int {
+        val parentKey = PathTools.folderKeyOfFolder(folder)
+        return tracks.value.count { PathTools.folderContains(parentKey, it.folder) }
+    }
 
     fun playlistTracks(playlistId: String): Pair<List<Track>, Int> {
         val playlist = store.findPlaylist(playlistId) ?: return emptyList<Track>() to 0
@@ -1089,6 +1236,11 @@ class AppController(val app: Application) {
             return
         }
         goNowPlaying()
+    }
+
+    /** Abre o player quando veio de um toque na notificação; sem aviso se nada estiver carregado. */
+    fun openNowPlayingFromNotification() {
+        if (engine.state.value.track != null) goNowPlaying()
     }
 
     // -- abrir com: áudio, .lrc, múltiplos áudios ----------------------------

@@ -1,5 +1,6 @@
 package com.loveyoursong.app.playback
 
+import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
 import androidx.annotation.OptIn
@@ -14,6 +15,7 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.loveyoursong.app.LoveYourSongApp
+import com.loveyoursong.app.MainActivity
 import com.loveyoursong.app.R
 import com.loveyoursong.app.ToastKind
 
@@ -34,6 +36,7 @@ class PlaybackService : MediaSessionService() {
         val app = application as LoveYourSongApp
         val engine = app.controller.engine
         session = MediaSession.Builder(this, QueuePlayer(engine))
+            .setSessionActivity(openAppIntent())
             .setCallback(object : MediaSession.Callback {
                 @OptIn(UnstableApi::class)
                 override fun onConnect(
@@ -69,6 +72,20 @@ class PlaybackService : MediaSessionService() {
                 }
             })
             .build()
+    }
+
+    /** Toque no corpo da notificação abre o app e leva ao player, como nos demais reprodutores. */
+    private fun openAppIntent(): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_NOTIFICATION_OPEN
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        return PendingIntent.getActivity(
+            this,
+            0,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     private fun buildNotificationButtons(): List<CommandButton> = listOf(

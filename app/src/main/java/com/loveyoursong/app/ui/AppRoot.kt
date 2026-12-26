@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,7 +54,8 @@ import kotlinx.coroutines.launch
 fun AppRoot(controller: AppController) {
     val nav by controller.nav.collectAsStateWithLifecycle()
     val albumView by controller.albumView.collectAsStateWithLifecycle()
-    val playback by controller.engine.state.collectAsStateWithLifecycle()
+    val playbackState = controller.engine.state.collectAsStateWithLifecycle()
+    val hasTrack by remember(playbackState) { derivedStateOf { playbackState.value.track != null } }
     val folders by controller.folders.collectAsStateWithLifecycle()
 
     var dialog by remember { mutableStateOf<AppDialog?>(null) }
@@ -131,7 +133,7 @@ fun AppRoot(controller: AppController) {
                             )
                         }
                         if (nav.section != NavSection.NOW_PLAYING) {
-                            if (playback.track != null) MiniPlayer()
+                            if (hasTrack) MiniPlayer()
                             CompactBottomNav(
                                 section = nav.section,
                                 folderCount = folders.size,
@@ -153,7 +155,7 @@ fun AppRoot(controller: AppController) {
             val toastBottom = when {
                 wide -> 124.dp
                 nav.section == NavSection.NOW_PLAYING -> 132.dp
-                playback.track != null -> 152.dp
+                hasTrack -> 152.dp
                 else -> 92.dp
             }
             ToastHost(bottomPadding = toastBottom)

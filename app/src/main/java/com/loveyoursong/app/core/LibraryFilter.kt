@@ -12,6 +12,37 @@ enum class FilterMode(val storageKey: String, val label: String) {
     }
 }
 
+private fun queryTokens(query: String): List<String> {
+    val normalized = normalizeText(query)
+    if (normalized.isEmpty()) return emptyList()
+    return normalized.split(' ').filter { it.isNotEmpty() }
+}
+
+private fun matches(
+    track: Track,
+    parentFolderKey: String?,
+    filter: FilterMode,
+    favoriteKeys: Set<String>,
+    lrcStates: Map<String, String>,
+    tokens: List<String>,
+): Boolean {
+    val key = track.key
+    if (parentFolderKey != null && !PathTools.folderContains(parentFolderKey, track.folder)) return false
+    when (filter) {
+        FilterMode.FAVORITES -> if (key !in favoriteKeys) return false
+        FilterMode.WITH_LYRICS -> if (key !in lrcStates) return false
+        FilterMode.WITHOUT_LYRICS -> if (key in lrcStates) return false
+        FilterMode.ALL -> Unit
+    }
+    if (tokens.isNotEmpty()) {
+        val blob = track.searchBlob()
+        for (token in tokens) {
+            if (token !in blob) return false
+        }
+    }
+    return true
+}
+
 /** Uma faixa aparece na lista se passa por pasta, filtro e busca (tokens com E lógico). */
 fun trackMatches(
     track: Track,
@@ -20,24 +51,14 @@ fun trackMatches(
     favoriteKeys: Set<String>,
     lrcStates: Map<String, String>,
     query: String,
-): Boolean {
-    val key = track.key
-    if (folder != null && !PathTools.isUnder(track.path, folder)) return false
-    when (filter) {
-        FilterMode.FAVORITES -> if (key !in favoriteKeys) return false
-        FilterMode.WITH_LYRICS -> if (key !in lrcStates) return false
-        FilterMode.WITHOUT_LYRICS -> if (key in lrcStates) return false
-        FilterMode.ALL -> Unit
-    }
-    val normalizedQuery = normalizeText(query)
-    if (normalizedQuery.isNotEmpty()) {
-        val blob = track.searchBlob()
-        for (token in normalizedQuery.split(' ')) {
-            if (token.isNotEmpty() && token !in blob) return false
-        }
-    }
-    return true
-}
+): Boolean = matches(
+    track = track,
+    parentFolderKey = folder?.let { PathTools.folderKeyOfFolder(it) },
+    filter = filter,
+    favoriteKeys = favoriteKeys,
+    lrcStates = lrcStates,
+    tokens = queryTokens(query),
+)
 
 fun filterTracks(
     tracks: List<Track>,
@@ -46,4 +67,12 @@ fun filterTracks(
     favoriteKeys: Set<String>,
     lrcStates: Map<String, String>,
     query: String,
-): List<Track> = tracks.filter { trackMatches(it, folder, filter, favoriteKeys, lrcStates, query) }
+): List<Track> {
+    val parentFolderKey = folder?.let { PathTools.folderKeyOfFolder(it) }
+    val tokens = queryTokens(query)
+    val out = ArrayList<Track>(tracks.size)
+    for (track in tracks) {
+        if (matches(track, parentFolderKey, filter, favoriteKeys, lrcStates, tokens)) out.add(track)
+    }
+    return out
+}

@@ -314,19 +314,14 @@ fun PlayerBar(modifier: Modifier = Modifier) {
 fun MiniPlayer(modifier: Modifier = Modifier) {
     val controller = LocalAppController.current
     val state by controller.engine.state.collectAsStateWithLifecycle()
-    val position by controller.engine.position.collectAsStateWithLifecycle()
     val track = state.track ?: return
-    val duration = state.durationMs
-    val fraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(C.Sidebar)
             .clickable { controller.goNowPlaying() },
     ) {
-        Box(Modifier.fillMaxWidth().height(2.dp).background(C.Border)) {
-            Box(Modifier.fillMaxWidth(fraction).height(2.dp).background(C.Accent))
-        }
+        MiniProgress(durationMs = state.durationMs)
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -370,5 +365,16 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
                 enabled = state.hasNext,
             )
         }
+    }
+}
+
+/** Só o traço de progresso acompanha a posição, sem recompor o mini player inteiro. */
+@Composable
+private fun MiniProgress(durationMs: Long) {
+    val controller = LocalAppController.current
+    val position by controller.engine.position.collectAsStateWithLifecycle()
+    val fraction = if (durationMs > 0) (position.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+    Box(Modifier.fillMaxWidth().height(2.dp).background(C.Border)) {
+        Box(Modifier.fillMaxWidth(fraction).height(2.dp).background(C.Accent))
     }
 }

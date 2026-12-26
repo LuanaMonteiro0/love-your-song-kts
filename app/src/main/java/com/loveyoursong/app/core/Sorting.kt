@@ -20,60 +20,44 @@ enum class SortMode(val key: String, val label: String) {
     }
 }
 
-private fun titleOf(track: Track): String = track.title.ifBlank { PathTools.fileStem(track.path) }
-
-private fun albumOf(track: Track): String = track.album.trim().ifBlank { UNKNOWN_ALBUM }
-
-/** Ordena uma lista de faixas de acordo com o modo escolhido (ordem natural e estável). */
-fun sortTracks(tracks: List<Track>, mode: SortMode): List<Track> {
-    if (tracks.size < 2) return tracks.toList()
-    val comparator = when (mode) {
-        SortMode.TITLE_ASC -> Comparator<Track> { a, b -> compareNatural(titleOf(a), titleOf(b)) }
-        SortMode.TITLE_DESC -> Comparator<Track> { a, b -> compareNatural(titleOf(b), titleOf(a)) }
-        SortMode.ARTIST_ASC -> Comparator<Track> { a, b ->
-            var c = compareNatural(a.artist.ifBlank { UNKNOWN_ARTIST }, b.artist.ifBlank { UNKNOWN_ARTIST })
-            if (c == 0) c = compareNatural(titleOf(a), titleOf(b))
-            c
-        }
-        SortMode.ARTIST_DESC -> Comparator<Track> { a, b ->
-            var c = compareNatural(b.artist.ifBlank { UNKNOWN_ARTIST }, a.artist.ifBlank { UNKNOWN_ARTIST })
-            if (c == 0) c = compareNatural(titleOf(a), titleOf(b))
-            c
-        }
-        SortMode.ALBUM_ASC -> Comparator<Track> { a, b ->
-            var c = compareNatural(albumOf(a), albumOf(b))
-            if (c == 0) c = compareNatural(titleOf(a), titleOf(b))
-            c
-        }
-        SortMode.ALBUM_DESC -> Comparator<Track> { a, b ->
-            var c = compareNatural(albumOf(b), albumOf(a))
-            if (c == 0) c = compareNatural(titleOf(a), titleOf(b))
-            c
-        }
-        SortMode.DURATION_DESC -> Comparator<Track> { a, b ->
-            var c = b.durationMs.compareTo(a.durationMs)
-            if (c == 0) c = compareNatural(titleOf(a), titleOf(b))
-            c
-        }
-        SortMode.DURATION_ASC -> Comparator<Track> { a, b ->
-            var c = a.durationMs.compareTo(b.durationMs)
-            if (c == 0) c = compareNatural(titleOf(a), titleOf(b))
-            c
-        }
-        SortMode.RECENT -> Comparator<Track> { a, b ->
-            var c = b.mtime.compareTo(a.mtime)
-            if (c == 0) c = compareNatural(titleOf(a), titleOf(b))
-            c
-        }
-    }
-    return tracks.sortedWith(comparator.thenByNaturalTitle())
+private class SortEntry(val track: Track) {
+    val titleKey = naturalKey(track.title.ifBlank { track.stem })
+    val artistKey = naturalKey(track.artist.ifBlank { UNKNOWN_ARTIST })
+    val albumKey = naturalKey(track.album.trim().ifBlank { UNKNOWN_ALBUM })
+    val pathKey = track.key
 }
 
-private fun Comparator<Track>.thenByNaturalTitle(): Comparator<Track> =
-    Comparator { a, b ->
-        val first = compare(a, b)
-        if (first != 0) first
-        else compareNatural(titleOf(a), titleOf(b)).let { second ->
-            if (second != 0) second else PathTools.normalizeKey(a.path).compareTo(PathTools.normalizeKey(b.path))
+/**
+ * Ordena uma lista de faixas de acordo com o modo escolhido (ordem natural e estável).
+ * As chaves normalizadas são preparadas uma única vez por faixa, evitando normalizar
+ * e criar expressões regulares em cada comparação da ordenação.
+ */
+fun sortTracks(tracks: List<Track>, mode: SortMode): List<Track> {
+    if (tracks.size < 2) return tracks.toList()
+    val entries = tracks.mapTo(ArrayList(tracks.size)) { SortEntry(it) }
+    entries.sortWith(Comparator { a, b ->
+        val primary = when (mode) {
+            SortMode.TITLE_ASC -> compareNaturalKeys(a.titleKey, b.titleKey)
+            SortMode.TITLE_DESC -> compareNaturalKeys(b.titleKey, a.titleKey)
+            SortMode.ARTIST_ASC -> compareNaturalKeys(a.artistKey, b.artistKey)
+                .takeIf { it != 0 } ?: compareNaturalKeys(a.titleKey, b.titleKey)
+            SortMode.ARTIST_DESC -> compareNaturalKeys(b.artistKey, a.artistKey)
+                .takeIf { it != 0 } ?: compareNaturalKeys(a.titleKey, b.titleKey)
+            SortMode.ALBUM_ASC -> compareNaturalKeys(a.albumKey, b.albumKey)
+                .takeIf { it != 0 } ?: compareNaturalKeys(a.titleKey, b.titleKey)
+            SortMode.ALBUM_DESC -> compareNaturalKeys(b.albumKey, a.albumKey)
+                .takeIf { it != 0 } ?: compareNaturalKeys(a.titleKey, b.titleKey)
+            SortMode.DURATION_DESC -> b.track.durationMs.compareTo(a.track.durationMs)
+                .takeIf { it != 0 } ?: compareNaturalKeys(a.titleKey, b.titleKey)
+            SortMode.DURATION_ASC -> a.track.durationMs.compareTo(b.track.durationMs)
+                .takeIf { it != 0 } ?: compareNaturalKeys(a.titleKey, b.titleKey)
+            SortMode.RECENT -> b.track.mtime.compareTo(a.track.mtime)
+                .takeIf { it != 0 } ?: compareNaturalKeys(a.titleKey, b.titleKey)
         }
-    }
+        if (primary != 0) return@Comparator primary
+        val title = compareNaturalKeys(a.titleKey, b.titleKey)
+        if (title != 0) return@Comparator title
+        a.pathKey.compareTo(b.pathKey)
+    })
+    return entries.map { it.track }
+}

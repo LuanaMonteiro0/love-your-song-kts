@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
             }
             ACTION_SHUFFLE -> controller.playShuffleAll()
             ACTION_FAVORITES -> controller.goFavorites()
+            ACTION_NOTIFICATION_OPEN -> controller.openNowPlayingFromNotification()
             ACTION_NOW_PLAYING, ACTION_WIDGET_OPEN -> controller.openNowPlayingFromShortcut()
         }
     }
@@ -197,5 +198,6 @@ class MainActivity : ComponentActivity() {
         const val ACTION_FAVORITES = "com.loveyoursong.app.action.FAVORITES"
         const val ACTION_NOW_PLAYING = "com.loveyoursong.app.action.NOW_PLAYING"
         const val ACTION_WIDGET_OPEN = "com.loveyoursong.app.action.WIDGET_OPEN"
+        const val ACTION_NOTIFICATION_OPEN = "com.loveyoursong.app.action.NOTIFICATION_OPEN"
     }
 }

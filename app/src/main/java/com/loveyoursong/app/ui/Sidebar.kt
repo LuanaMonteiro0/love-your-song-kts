@@ -37,7 +37,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loveyoursong.app.AlbumViewMode
 import com.loveyoursong.app.NavSection
 import com.loveyoursong.app.core.PathTools
-import com.loveyoursong.app.core.groupTracksByAlbum
 
 /** Conteúdo da barra lateral (fixa em telas largas, gaveta em telas compactas). */
 @Composable
@@ -49,9 +48,15 @@ fun SidebarContent(modifier: Modifier = Modifier, onNavigate: () -> Unit = {}) {
     val favorites by controller.favorites.collectAsStateWithLifecycle()
     val folders by controller.folders.collectAsStateWithLifecycle()
     val playlists by controller.playlists.collectAsStateWithLifecycle()
-    val albumCount = remember(tracks) { groupTracksByAlbum(tracks).size }
+    val albumCount = remember(tracks) { controller.allAlbums().size }
     val trackKeys = remember(tracks) { tracks.map { it.key }.toSet() }
     val favoriteCount = remember(favorites, trackKeys) { favorites.count { it in trackKeys } }
+    val folderCounts = remember(tracks, folders) {
+        folders.associateWith { folder ->
+            val parentKey = PathTools.folderKeyOfFolder(folder)
+            tracks.count { PathTools.folderContains(parentKey, it.folder) }
+        }
+    }
 
     Column(modifier.fillMaxHeight().background(C.Sidebar)) {
         // Marca
@@ -153,7 +158,7 @@ fun SidebarContent(modifier: Modifier = Modifier, onNavigate: () -> Unit = {}) {
                     SidebarItem(
                         icon = AppIcons.folder,
                         label = name,
-                        count = tracks.count { PathTools.isUnder(it.path, folder) },
+                        count = folderCounts[folder] ?: 0,
                         selected = nav.section == NavSection.FOLDER && nav.folder == folder,
                         onClick = {
                             controller.goFolder(folder)
