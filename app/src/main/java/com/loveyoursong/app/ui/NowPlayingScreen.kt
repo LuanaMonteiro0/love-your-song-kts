@@ -3,6 +3,7 @@ package com.loveyoursong.app.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,7 +29,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -51,6 +56,7 @@ import com.loveyoursong.app.core.Track
 import com.loveyoursong.app.core.isUnknownArtist
 import com.loveyoursong.app.playback.PlaybackUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -60,6 +66,8 @@ fun NowPlayingPage(compact: Boolean) {
     val controller = LocalAppController.current
     val state by controller.engine.state.collectAsStateWithLifecycle()
     val track = state.track
+    var stageMode by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = stageMode) { stageMode = false }
     if (track == null) {
         Column(
             modifier = Modifier.fillMaxSize().background(C.Bg).padding(16.dp),
@@ -80,10 +88,86 @@ fun NowPlayingPage(compact: Boolean) {
 
     Box(Modifier.fillMaxSize().background(C.Bg)) {
         Backdrop(track)
-        if (compact) {
-            CompactNowPlaying(track = track, state = state)
+        if (stageMode) {
+            StageMode(track = track, onExit = { stageMode = false })
+        } else if (compact) {
+            CompactNowPlaying(track = track, state = state, onStage = { stageMode = true })
         } else {
-            WideNowPlaying(track = track, state = state)
+            WideNowPlaying(track = track, state = state, onStage = { stageMode = true })
+        }
+    }
+}
+
+/** Modo palco: letra em tela cheia, sem capa nem controles; sair pelo topo ou botão Voltar. */
+@Composable
+private fun StageMode(track: Track, onExit: () -> Unit) {
+    val controller = LocalAppController.current
+    val actions = LocalActions.current
+    val lyrics by controller.currentLyrics.collectAsStateWithLifecycle()
+    val kind by controller.currentLyricsKind.collectAsStateWithLifecycle()
+    val offset by controller.lyricsOffset.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconBtn(AppIcons.chevronDown, "Sair do modo palco", onExit, tint = C.Text, size = 42.dp, iconSize = 22.dp)
+            Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                Text(
+                    track.title.ifBlank { PathTools.fileStem(track.path) },
+                    color = C.Text,
+                    fontFamily = SerifFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    track.artist.ifBlank { "Artista desconhecido" },
+                    color = C.Muted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            SleepTimerButton(compact = true, buttonSize = 42.dp, iconSize = 20.dp)
+            HandsfreeToggle(compact = true, buttonSize = 42.dp, iconSize = 21.dp)
+        }
+        val current = lyrics
+        if (kind == "none" || current == null || current.isEmpty) {
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(AppIcons.lyrics, contentDescription = null, tint = C.Faint, modifier = Modifier.size(42.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("Sem letra para esta música", color = C.TextSoft, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Associe um arquivo .lrc ou adicione uma letra embutida nas etiquetas do áudio.",
+                    color = C.Muted,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 380.dp),
+                )
+                Spacer(Modifier.height(16.dp))
+                FilterChip(
+                    label = "Associar letra .lrc",
+                    selected = false,
+                    onClick = { actions.pickLrc() },
+                    icon = AppIcons.link,
+                )
+            }
+        } else {
+            LyricsView(
+                lyrics = current,
+                offsetMs = if (kind == "synced") offset else 0,
+                onSeek = { controller.engine.seekTo(it) },
+                large = true,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
         }
     }
 }
@@ -132,23 +216,24 @@ private fun Backdrop(track: Track) {
 }
 
 @Composable
-private fun WideNowPlaying(track: Track, state: PlaybackUiState) {
+private fun WideNowPlaying(track: Track, state: PlaybackUiState, onStage: () -> Unit) {
     val controller = LocalAppController.current
+    val actions = LocalActions.current
     Column(Modifier.fillMaxSize().padding(horizontal = 28.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("Tocando agora", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+            FilterChip(
+                label = if (state.queueCount > 0) "Fila (${state.queueCount})" else "Fila",
+                selected = false,
+                onClick = { actions.showDialog(AppDialog.Queue) },
+                icon = AppIcons.list,
+            )
+            SleepTimerButton(compact = false)
             HandsfreeToggle(compact = false)
-            if (state.queueCount > 0) {
-                Spacer(Modifier.width(14.dp))
-                Text(
-                    "${state.queueCount} ${plural(state.queueCount, "música", "músicas")} na fila",
-                    color = C.Muted,
-                    fontSize = 12.5.sp,
-                )
-            }
         }
         Row(Modifier.weight(1f).fillMaxWidth()) {
             Column(
@@ -196,15 +281,16 @@ private fun WideNowPlaying(track: Track, state: PlaybackUiState) {
             }
             Box(Modifier.width(1.dp).fillMaxHeight().background(C.Border.copy(alpha = 0.7f)))
             Column(Modifier.weight(1.08f).fillMaxHeight().padding(start = 24.dp)) {
-                LyricsSection(track = track, compact = false, modifier = Modifier.weight(1f))
+                LyricsSection(track = track, compact = false, modifier = Modifier.weight(1f), onStage = onStage)
             }
         }
     }
 }
 
 @Composable
-private fun CompactNowPlaying(track: Track, state: PlaybackUiState) {
+private fun CompactNowPlaying(track: Track, state: PlaybackUiState, onStage: () -> Unit) {
     val controller = LocalAppController.current
+    val actions = LocalActions.current
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
@@ -220,6 +306,8 @@ private fun CompactNowPlaying(track: Track, state: PlaybackUiState) {
                 textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f),
             )
+            IconBtn(AppIcons.list, "Fila de reprodução", { actions.showDialog(AppDialog.Queue) }, tint = C.TextSoft, size = 42.dp, iconSize = 20.dp)
+            SleepTimerButton(compact = true, buttonSize = 42.dp, iconSize = 20.dp)
             HandsfreeToggle(compact = true, buttonSize = 42.dp, iconSize = 21.dp)
         }
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
@@ -261,7 +349,7 @@ private fun CompactNowPlaying(track: Track, state: PlaybackUiState) {
             Spacer(Modifier.height(8.dp))
             TrackActionChips(track)
             Spacer(Modifier.height(4.dp))
-            LyricsSection(track = track, compact = true, modifier = Modifier.weight(1f))
+            LyricsSection(track = track, compact = true, modifier = Modifier.weight(1f), onStage = onStage)
         }
         CompactBottomControls(state)
     }
@@ -294,7 +382,12 @@ private fun TrackActionChips(track: Track) {
     val actions = LocalActions.current
     val context = LocalContext.current
     val favorites by controller.favorites.collectAsStateWithLifecycle()
+    val playback by controller.engine.state.collectAsStateWithLifecycle()
+    val eqPreset by controller.eqPreset.collectAsStateWithLifecycle()
+    val replayGain by controller.replayGainEnabled.collectAsStateWithLifecycle()
     val isFavorite = track.key in favorites
+    val audioActive = kotlin.math.abs(playback.speed - 1f) > 0.01f ||
+        playback.loopStartMs != null || playback.skipSilence || eqPreset >= 0 || replayGain
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -313,6 +406,21 @@ private fun TrackActionChips(track: Track) {
             icon = AppIcons.playlist,
         )
         FilterChip(
+            label = "Tocar em seguida",
+            selected = false,
+            onClick = { controller.playNext(track) },
+            icon = AppIcons.list,
+        )
+        FilterChip(
+            label = "Áudio",
+            selected = audioActive,
+            onClick = {
+                controller.attachEqualizer()
+                actions.showDialog(AppDialog.AudioTools)
+            },
+            icon = AppIcons.audioLines,
+        )
+        FilterChip(
             label = "Compartilhar",
             selected = false,
             onClick = { shareTrack(context, track) },
@@ -328,9 +436,16 @@ private fun TrackActionChips(track: Track) {
 }
 
 @Composable
-private fun LyricsSection(track: Track, compact: Boolean, modifier: Modifier = Modifier) {
+private fun LyricsSection(
+    track: Track,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+    onStage: (() -> Unit)? = null,
+) {
     val controller = LocalAppController.current
     val actions = LocalActions.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val lyrics by controller.currentLyrics.collectAsStateWithLifecycle()
     val kind by controller.currentLyricsKind.collectAsStateWithLifecycle()
     val isCustom by controller.currentLrcIsCustom.collectAsStateWithLifecycle()
@@ -353,6 +468,17 @@ private fun LyricsSection(track: Track, compact: Boolean, modifier: Modifier = M
                 "synced" -> Pill("Letra sincronizada", color = C.Mint, background = C.Mint.copy(alpha = 0.14f), leading = AppIcons.sparkle)
                 "plain" -> Pill("Letra simples", color = C.Info, background = C.Info.copy(alpha = 0.14f))
                 else -> Pill("Sem letra", color = C.Muted, background = C.SurfaceHover)
+            }
+            if (onStage != null) {
+                IconBtn(
+                    AppIcons.maximize,
+                    "Modo palco (letra em tela cheia)",
+                    onStage,
+                    tint = C.TextSoft,
+                    size = 34.dp,
+                    iconSize = 17.dp,
+                    borderColor = C.Border,
+                )
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -399,6 +525,14 @@ private fun LyricsSection(track: Track, compact: Boolean, modifier: Modifier = M
                 onClick = { actions.pickLrc() },
                 icon = AppIcons.link,
             )
+            if (kind != "none") {
+                FilterChip(
+                    label = "Compartilhar letra",
+                    selected = false,
+                    onClick = { scope.launch { shareLyricPoster(context, controller, track) } },
+                    icon = AppIcons.external,
+                )
+            }
             if (isCustom) {
                 IconBtn(
                     AppIcons.trash,

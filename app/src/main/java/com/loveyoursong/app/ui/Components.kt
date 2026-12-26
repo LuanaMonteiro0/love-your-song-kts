@@ -280,6 +280,42 @@ fun HandsfreeToggle(
     }
 }
 
+/** Botão do timer para dormir: compacto = ícone de relógio; largo = pílula. Fica aceso quando ativo. */
+@Composable
+fun SleepTimerButton(
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+    buttonSize: Dp = 38.dp,
+    iconSize: Dp = 18.dp,
+) {
+    val controller = LocalAppController.current
+    val actions = LocalActions.current
+    val endsAt by controller.sleepTimerEndsAt.collectAsStateWithLifecycle()
+    val atTrackEnd by controller.sleepTimerAtTrackEnd.collectAsStateWithLifecycle()
+    val active = endsAt != null || atTrackEnd
+    if (compact) {
+        IconBtn(
+            icon = AppIcons.clock,
+            contentDescription = if (active) "Timer para dormir ativo" else "Timer para dormir",
+            onClick = { actions.showDialog(AppDialog.SleepTimer) },
+            modifier = modifier,
+            tint = if (active) C.AccentInk else C.Muted,
+            size = buttonSize,
+            iconSize = iconSize,
+            background = if (active) C.Accent else null,
+            borderColor = if (active) null else C.Border,
+        )
+    } else {
+        FilterChip(
+            label = if (active) "Timer ativo" else "Timer",
+            selected = active,
+            onClick = { actions.showDialog(AppDialog.SleepTimer) },
+            modifier = modifier,
+            icon = AppIcons.clock,
+        )
+    }
+}
+
 @Composable
 fun ViewToggle(albumsSelected: Boolean, onTracks: () -> Unit, onAlbums: () -> Unit, modifier: Modifier = Modifier) {
     Row(

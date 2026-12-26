@@ -1,7 +1,10 @@
 package com.loveyoursong.app.ui
 
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,6 +13,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -19,6 +25,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,7 +41,11 @@ fun PlaylistPage(compact: Boolean, onMenu: (() -> Unit)?) {
     val nav by controller.nav.collectAsStateWithLifecycle()
     val playlists by controller.playlists.collectAsStateWithLifecycle()
     val libTracks by controller.tracks.collectAsStateWithLifecycle()
+    val favorites by controller.favorites.collectAsStateWithLifecycle()
+    val lrcStates by controller.lrcStates.collectAsStateWithLifecycle()
+    val playback by controller.engine.state.collectAsStateWithLifecycle()
     val hp = if (compact) 16.dp else 28.dp
+    val dragThreshold = with(LocalDensity.current) { 64.dp.toPx() }
 
     val playlist = playlists.firstOrNull { it.id == nav.playlistId }
     if (playlist == null) {
@@ -115,13 +128,68 @@ fun PlaylistPage(compact: Boolean, onMenu: (() -> Unit)?) {
                         )
                     }
                 }
-                TrackList(
-                    tracks = tracks,
-                    cols = 1,
-                    numbered = true,
-                    playlistId = playlist.id,
-                    onPlay = { controller.playPlaylist(playlist.id, it.path) },
-                )
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    itemsIndexed(tracks, key = { _, track -> track.key }) { index, track ->
+                        TrackRow(
+                            track = track,
+                            isCurrent = playback.track?.key == track.key,
+                            isPlaying = playback.isPlaying,
+                            isFavorite = track.key in favorites,
+                            lrcKind = lrcStates[track.key],
+                            onPlay = { controller.playPlaylist(playlist.id, track.path) },
+                            number = index + 1,
+                            showAlbum = true,
+                            playlistId = playlist.id,
+                            dragHandle = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .pointerInput(track.key, playlist.id, dragThreshold) {
+                                            var acc = 0f
+                                            fun move(delta: Int): Boolean {
+                                                val stored = controller.playlists.value
+                                                    .firstOrNull { it.id == playlist.id }?.tracks ?: return false
+                                                val pos = stored.indexOf(track.path)
+                                                val target = pos + delta
+                                                if (pos < 0 || target !in stored.indices) return false
+                                                controller.movePlaylistTrack(playlist.id, track, delta)
+                                                return true
+                                            }
+                                            detectDragGestures(
+                                                onDragStart = { acc = 0f },
+                                                onDrag = { change, drag ->
+                                                    change.consume()
+                                                    acc += drag.y
+                                                    var guard = 0
+                                                    while (acc >= dragThreshold && guard < 4) {
+                                                        guard++
+                                                        if (move(+1)) acc -= dragThreshold else { acc = 0f; break }
+                                                    }
+                                                    while (acc <= -dragThreshold && guard < 8) {
+                                                        guard++
+                                                        if (move(-1)) acc += dragThreshold else { acc = 0f; break }
+                                                    }
+                                                },
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        AppIcons.grip,
+                                        contentDescription = "Arrastar para reordenar",
+                                        tint = C.Muted,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
             }
         }
     }

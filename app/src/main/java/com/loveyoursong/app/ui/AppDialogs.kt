@@ -1,6 +1,8 @@
 package com.loveyoursong.app.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,10 +30,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loveyoursong.app.core.PathTools
+import com.loveyoursong.app.core.SortMode
 import com.loveyoursong.app.core.Track
 import com.loveyoursong.app.core.formatTime
 import com.loveyoursong.app.core.isUnknownArtist
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /** Renderiza o diálogo global ativo (folhas de ações, confirmações e seletores). */
 @Composable
@@ -51,8 +55,11 @@ fun AppDialogHost(dialog: AppDialog?, onDismiss: () -> Unit) {
             onConfirm = { name ->
                 val created = controller.createPlaylist(name)
                 if (created != null) {
-                    val pending = dialog.pendingTrack
-                    if (pending != null) controller.addToPlaylist(created.id, pending)
+                    val pending = buildList {
+                        dialog.pendingTrack?.let { add(it) }
+                        addAll(dialog.pendingTracks)
+                    }
+                    if (pending.isNotEmpty()) controller.addTracksToPlaylist(created.id, pending)
                     controller.goPlaylist(created.id)
                 }
             },
@@ -79,6 +86,16 @@ fun AppDialogHost(dialog: AppDialog?, onDismiss: () -> Unit) {
         )
 
         is AppDialog.AddToPlaylist -> AddToPlaylistDialog(track = dialog.track, onDismiss = onDismiss)
+
+        is AppDialog.AddTracksToPlaylist -> AddTracksToPlaylistDialog(tracks = dialog.tracks, onDismiss = onDismiss)
+
+        AppDialog.SleepTimer -> SleepTimerDialog(onDismiss = onDismiss)
+
+        AppDialog.AudioTools -> AudioToolsDialog(onDismiss = onDismiss)
+
+        AppDialog.Queue -> QueueSheet(onDismiss = onDismiss)
+
+        AppDialog.SortPicker -> SortPickerDialog(onDismiss = onDismiss)
 
         is AppDialog.TrackActions -> TrackActionsDialog(dialog = dialog, onDismiss = onDismiss)
 
@@ -193,6 +210,10 @@ private fun TrackActionsDialog(dialog: AppDialog.TrackActions, onDismiss: () -> 
                 if (playlistId != null) controller.playPlaylist(playlistId, track.path) else controller.playFromLibrary(track)
                 onDismiss()
             })
+            ActionRow(AppIcons.list, "Tocar em seguida", {
+                controller.playNext(track)
+                onDismiss()
+            })
             ActionRow(AppIcons.plus, "Adicionar à playlist", {
                 actions.showDialog(AppDialog.AddToPlaylist(track))
             })
@@ -246,6 +267,154 @@ private fun TrackActionsDialog(dialog: AppDialog.TrackActions, onDismiss: () -> 
             ActionRow(AppIcons.alert, "Informações da música", {
                 actions.showDialog(AppDialog.TrackInfo(track))
             })
+        }
+    }
+}
+
+@Composable
+private fun AddTracksToPlaylistDialog(tracks: List<Track>, onDismiss: () -> Unit) {
+    val controller = LocalAppController.current
+    val actions = LocalActions.current
+    val playlists by controller.playlists.collectAsStateWithLifecycle()
+    val ordered = playlists.sortedBy { it.name.lowercase() }
+    val n = tracks.size
+    AppDialog("Adicionar à playlist", onDismiss) {
+        Text(
+            "$n ${plural(n, "música selecionada", "músicas selecionadas")}",
+            color = C.Muted,
+            fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        if (ordered.isNotEmpty()) {
+            Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                ordered.forEach { playlist ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                            .clickable {
+                                controller.addTracksToPlaylist(playlist.id, tracks)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(AppIcons.playlist, contentDescription = null, tint = C.Accent, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(playlist.name, color = C.Text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val total = playlist.tracks.size
+                            Text("$total ${plural(total, "música", "músicas")}", color = C.Muted, fontSize = 12.sp)
+                        }
+                        Icon(AppIcons.plus, contentDescription = null, tint = C.Muted, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        } else {
+            Text(
+                "Você ainda não tem playlists. Crie a primeira e as músicas selecionadas já entram nela.",
+                color = C.TextSoft,
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(vertical = 6.dp),
+            )
+            Spacer(Modifier.height(10.dp))
+        }
+        AppButton(
+            text = "Nova playlist",
+            onClick = { actions.showDialog(AppDialog.CreatePlaylist(pendingTracks = tracks)) },
+            primary = false,
+            icon = AppIcons.plus,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun SleepTimerDialog(onDismiss: () -> Unit) {
+    val controller = LocalAppController.current
+    val endsAt by controller.sleepTimerEndsAt.collectAsStateWithLifecycle()
+    val atTrackEnd by controller.sleepTimerAtTrackEnd.collectAsStateWithLifecycle()
+    val active = endsAt != null || atTrackEnd
+    val minutes = listOf(5, 10, 15, 30, 45, 60)
+    AppDialog("Timer para dormir", onDismiss) {
+        val status = when {
+            atTrackEnd -> "Ativo: pausa ao terminar a faixa atual."
+            endsAt != null -> {
+                val remaining = ((endsAt!! - SystemClock.elapsedRealtime()) / 60_000f).coerceAtLeast(0f)
+                "Ativo: pausa em cerca de ${remaining.roundToInt().coerceAtLeast(1)} min."
+            }
+            else -> "Escolha quando a música deve pausar. O volume diminui suavemente antes de parar."
+        }
+        Text(status, color = if (active) C.Accent else C.TextSoft, fontSize = 13.5.sp, lineHeight = 19.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+        Spacer(Modifier.height(14.dp))
+        Text("Pausar em", color = C.Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(7.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            minutes.forEach { m ->
+                FilterChip(
+                    label = "$m min",
+                    selected = endsAt != null && kotlin.math.abs((endsAt!! - SystemClock.elapsedRealtime()) / 60_000f - m) < 0.05f,
+                    onClick = {
+                        controller.setSleepTimerMinutes(m)
+                        onDismiss()
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AppButton(
+                text = "Pausar no fim desta faixa",
+                onClick = {
+                    controller.setSleepTimerAtTrackEnd()
+                    onDismiss()
+                },
+                primary = false,
+                icon = AppIcons.audioLines,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (active) {
+                AppButton(
+                    text = "Desligar timer",
+                    onClick = {
+                        controller.cancelSleepTimer()
+                        onDismiss()
+                    },
+                    primary = false,
+                    danger = true,
+                    icon = AppIcons.x,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SortPickerDialog(onDismiss: () -> Unit) {
+    val controller = LocalAppController.current
+    val current by controller.sortMode.collectAsStateWithLifecycle()
+    AppDialog("Ordenar biblioteca", onDismiss) {
+        Text("A ordenação vale para Biblioteca, Pasta, Favoritas, Recentes e Mais tocadas.", color = C.Muted, fontSize = 12.5.sp, lineHeight = 18.sp)
+        Spacer(Modifier.height(8.dp))
+        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+            SortMode.entries.forEach { mode ->
+                ActionRow(
+                    icon = if (mode == current) AppIcons.check else AppIcons.sort,
+                    label = mode.label,
+                    onClick = {
+                        controller.setSortMode(mode)
+                        onDismiss()
+                    },
+                    tint = if (mode == current) C.Accent else C.Text,
+                    iconTint = if (mode == current) C.Accent else C.Muted,
+                )
+            }
         }
     }
 }

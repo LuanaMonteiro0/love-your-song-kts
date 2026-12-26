@@ -29,8 +29,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,12 +49,14 @@ import com.loveyoursong.app.NavSection
 import com.loveyoursong.app.core.AlbumGroup
 import com.loveyoursong.app.core.FilterMode
 import com.loveyoursong.app.core.PathTools
+import com.loveyoursong.app.core.SortMode
 import com.loveyoursong.app.core.Track
 import com.loveyoursong.app.core.filterTracks
 import com.loveyoursong.app.core.formatTime
 import com.loveyoursong.app.core.formatTotalTime
 import com.loveyoursong.app.core.groupTracksByAlbum
 import com.loveyoursong.app.core.isUnknownArtist
+import com.loveyoursong.app.core.sortTracks
 import com.loveyoursong.app.playback.PlaybackUiState
 
 /** Página principal da biblioteca (também usada por Álbuns, Favoritas e Pasta). */
@@ -72,16 +77,31 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
     val counts by controller.scanCounts.collectAsStateWithLifecycle()
     val firstScanDone by controller.firstScanDone.collectAsStateWithLifecycle()
     val folders by controller.folders.collectAsStateWithLifecycle()
+    val sortMode by controller.sortMode.collectAsStateWithLifecycle()
+    val recentKeys by controller.recentKeys.collectAsStateWithLifecycle()
+    val playCounts by controller.playCounts.collectAsStateWithLifecycle()
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedKeys by remember { mutableStateOf(emptySet<String>()) }
 
     val section = nav.section
     val folder = if (section == NavSection.FOLDER) nav.folder else null
     val hp = if (compact) 16.dp else 28.dp
 
+    LaunchedEffect(section, folder) {
+        selectionMode = false
+        selectedKeys = emptySet()
+    }
+
     val scopeTracks = remember(allTracks, folder) {
         if (folder == null) allTracks else allTracks.filter { PathTools.isUnder(it.path, folder) }
     }
-    val visible = remember(allTracks, folder, filter, favorites, lrcStates, query) {
-        filterTracks(allTracks, folder, filter, favorites, lrcStates, query)
+    val visible = remember(section, allTracks, folder, filter, favorites, lrcStates, query, sortMode, recentKeys, playCounts) {
+        when (section) {
+            NavSection.RECENT -> filterTracks(controller.recentTracks(), null, filter, favorites, lrcStates, query)
+            NavSection.TOP_PLAYED -> filterTracks(controller.mostPlayedTracks(), null, filter, favorites, lrcStates, query)
+            NavSection.PLAYLIST -> emptyList()
+            else -> sortTracks(filterTracks(allTracks, folder, filter, favorites, lrcStates, query), sortMode)
+        }
     }
     val albums = remember(visible) { groupTracksByAlbum(visible) }
     val detailAlbum = remember(albums, selectedAlbumKey, albumView) {
@@ -111,6 +131,16 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
             title = folder?.let { PathTools.folderDisplayName(PathTools.folderKeyOfFolder(it)) } ?: "Pasta"
             subtitle = libraryCounts(scopeTracks, scopeAlbums)
         }
+        NavSection.RECENT -> {
+            val n = visible.size
+            title = "Recentes"
+            subtitle = if (n == 0) "As músicas que você ouvir aparecem aqui" else "$n ${plural(n, "música", "músicas")} · das mais recentes para as mais antigas"
+        }
+        NavSection.TOP_PLAYED -> {
+            val n = visible.size
+            title = "Mais tocadas"
+            subtitle = if (n == 0) "Seu ranking de reprodução aparece aqui" else "$n ${plural(n, "música", "músicas")} · da mais tocada para a menos tocada"
+        }
         else -> {
             title = "Biblioteca"
             subtitle = if (scopeTracks.isEmpty()) "Sua coleção de músicas" else libraryCounts(scopeTracks, scopeAlbums)
@@ -119,6 +149,16 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
 
     Column(Modifier.fillMaxSize().padding(horizontal = hp)) {
         PageHeader(title = title, subtitle = subtitle, compact = compact, onMenu = onMenu) {
+            if (hasLibraryForSort(section, allTracks)) {
+                IconBtn(
+                    icon = AppIcons.sort,
+                    contentDescription = "Ordenar biblioteca",
+                    onClick = { actions.showDialog(AppDialog.SortPicker) },
+                    tint = if (sortMode != SortMode.TITLE_ASC) C.Accent else C.Muted,
+                    size = 38.dp,
+                    iconSize = 18.dp,
+                )
+            }
             if (scanning) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(color = C.Accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
@@ -177,7 +217,77 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
             }
         }
 
-        if (hasLibrary && section != NavSection.ALBUMS && section != NavSection.FAVORITES && detailAlbum == null) {
+        val listSelectable = section != NavSection.ALBUMS && section != NavSection.PLAYLIST &&
+            detailAlbum == null && !showAlbums
+        if (selectionMode && listSelectable) {
+            val selectedTracks = visible.filter { it.key in selectedKeys }
+            val n = selectedTracks.size
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconBtn(AppIcons.x, "Cancelar seleção", {
+                    selectionMode = false
+                    selectedKeys = emptySet()
+                }, tint = C.Text, size = 36.dp, iconSize = 18.dp)
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    "$n ${plural(n, "selecionada", "selecionadas")}",
+                    color = C.Text,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                FilterChip(
+                    label = "Favoritar",
+                    selected = false,
+                    onClick = {
+                        controller.addFavorites(selectedTracks)
+                        selectionMode = false
+                        selectedKeys = emptySet()
+                    },
+                    icon = AppIcons.heart,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    label = "Tocar em seguida",
+                    selected = false,
+                    onClick = {
+                        controller.playNextTracks(selectedTracks)
+                        selectionMode = false
+                        selectedKeys = emptySet()
+                    },
+                    icon = AppIcons.list,
+                )
+                FilterChip(
+                    label = "Adicionar à playlist",
+                    selected = false,
+                    onClick = {
+                        actions.showDialog(AppDialog.AddTracksToPlaylist(selectedTracks))
+                        selectionMode = false
+                        selectedKeys = emptySet()
+                    },
+                    icon = AppIcons.playlist,
+                )
+                FilterChip(
+                    label = "Limpar seleção",
+                    selected = false,
+                    onClick = { selectedKeys = emptySet() },
+                    icon = AppIcons.x,
+                )
+            }
+        }
+
+        if (hasLibrary && section != NavSection.ALBUMS && section != NavSection.FAVORITES &&
+            section != NavSection.RECENT && section != NavSection.TOP_PLAYED && detailAlbum == null && !selectionMode
+        ) {
             Spacer(Modifier.height(10.dp))
             ViewToggle(
                 albumsSelected = albumView == AlbumViewMode.ALBUMS,
@@ -232,11 +342,34 @@ fun LibraryPage(compact: Boolean, onMenu: (() -> Unit)?) {
                         AlbumsGrid(albums = albums, cols = albumCols, onOpen = { controller.openAlbum(it.key) })
                     }
                 }
+                section == NavSection.RECENT && visible.isEmpty() && query.isBlank() && filter == FilterMode.ALL -> EmptyState(
+                    icon = AppIcons.clock,
+                    title = "Nada tocado ainda",
+                    message = "As músicas que você ouvir aparecem aqui, das mais recentes para as mais antigas.",
+                )
+                section == NavSection.TOP_PLAYED && visible.isEmpty() && query.isBlank() && filter == FilterMode.ALL -> EmptyState(
+                    icon = AppIcons.audioLines,
+                    title = "Sem ranking ainda",
+                    message = "Quanto mais você ouve uma música, mais alto ela fica nesta lista.",
+                )
                 visible.isEmpty() -> FilterEmptyState(query = query, filter = filter, controller = controller)
                 else -> TrackList(
                     tracks = visible,
                     cols = trackCols,
                     onPlay = { controller.playFromLibrary(it) },
+                    selectionMode = selectionMode && listSelectable,
+                    selectedKeys = selectedKeys,
+                    onLongClickTrack = { track ->
+                        if (!selectionMode) {
+                            selectionMode = true
+                            selectedKeys = setOf(track.key)
+                        } else {
+                            selectedKeys = if (track.key in selectedKeys) selectedKeys - track.key else selectedKeys + track.key
+                        }
+                    },
+                    onSelectTrack = { track ->
+                        selectedKeys = if (track.key in selectedKeys) selectedKeys - track.key else selectedKeys + track.key
+                    },
                 )
             }
         }
@@ -271,6 +404,9 @@ fun PageHeader(
         HandsfreeToggle(compact = compact)
     }
 }
+
+private fun hasLibraryForSort(section: NavSection, tracks: List<Track>): Boolean =
+    tracks.isNotEmpty() && (section == NavSection.LIBRARY || section == NavSection.FOLDER || section == NavSection.FAVORITES)
 
 private fun libraryCounts(tracks: List<Track>, albums: List<AlbumGroup>): String {
     val n = tracks.size
@@ -379,6 +515,10 @@ fun TrackList(
     numbered: Boolean = false,
     showAlbum: Boolean = true,
     playlistId: String? = null,
+    selectionMode: Boolean = false,
+    selectedKeys: Set<String> = emptySet(),
+    onLongClickTrack: ((Track) -> Unit)? = null,
+    onSelectTrack: ((Track) -> Unit)? = null,
 ) {
     val controller = LocalAppController.current
     val favorites by controller.favorites.collectAsStateWithLifecycle()
@@ -404,6 +544,10 @@ fun TrackList(
                     number = if (numbered) rowIndex + 1 else null,
                     showAlbum = showAlbum,
                     playlistId = playlistId,
+                    selected = track.key in selectedKeys,
+                    selectionMode = selectionMode,
+                    onLongClick = onLongClickTrack?.let { callback -> { callback(track) } },
+                    onSelectClick = onSelectTrack?.let { callback -> { callback(track) } },
                 )
             } else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -418,6 +562,10 @@ fun TrackList(
                             modifier = Modifier.weight(1f),
                             showAlbum = showAlbum,
                             playlistId = playlistId,
+                            selected = track.key in selectedKeys,
+                            selectionMode = selectionMode,
+                            onLongClick = onLongClickTrack?.let { callback -> { callback(track) } },
+                            onSelectClick = onSelectTrack?.let { callback -> { callback(track) } },
                         )
                     }
                     repeat(effectiveCols - row.size) { Spacer(Modifier.weight(1f)) }

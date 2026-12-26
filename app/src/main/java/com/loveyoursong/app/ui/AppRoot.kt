@@ -66,10 +66,14 @@ fun AppRoot(controller: AppController) {
     val lrcLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) controller.associateLrc(uri.toString())
     }
-    val actions = remember(folderLauncher, lrcLauncher) {
+    val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) controller.importBackupFromUri(uri)
+    }
+    val actions = remember(folderLauncher, lrcLauncher, backupLauncher) {
         AppActions(
             pickFolder = { runCatching { folderLauncher.launch(null) } },
             pickLrc = { runCatching { lrcLauncher.launch(arrayOf("*/*")) } },
+            pickBackup = { runCatching { backupLauncher.launch(arrayOf("application/json", "text/*", "*/*")) } },
             showDialog = { dialog = it },
             dismissDialog = { dialog = null },
         )

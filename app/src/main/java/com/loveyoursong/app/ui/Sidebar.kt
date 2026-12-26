@@ -108,6 +108,28 @@ fun SidebarContent(modifier: Modifier = Modifier, onNavigate: () -> Unit = {}) {
                     onNavigate()
                 },
             )
+            SidebarItem(
+                icon = AppIcons.clock,
+                label = "Recentes",
+                count = null,
+                selected = nav.section == NavSection.RECENT,
+                onClick = {
+                    controller.searchQuery.value = ""
+                    controller.goRecent()
+                    onNavigate()
+                },
+            )
+            SidebarItem(
+                icon = AppIcons.audioLines,
+                label = "Mais tocadas",
+                count = null,
+                selected = nav.section == NavSection.TOP_PLAYED,
+                onClick = {
+                    controller.searchQuery.value = ""
+                    controller.goTopPlayed()
+                    onNavigate()
+                },
+            )
 
             Spacer(Modifier.height(14.dp))
             SidebarSectionHeader(
@@ -175,11 +197,34 @@ fun SidebarContent(modifier: Modifier = Modifier, onNavigate: () -> Unit = {}) {
             Spacer(Modifier.height(16.dp))
         }
 
-        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 "Música • Letras .lrc • Capas",
                 color = C.Faint,
                 fontSize = 11.sp,
+                modifier = Modifier.weight(1f),
+            )
+            IconBtn(
+                icon = AppIcons.download,
+                contentDescription = "Exportar backup",
+                onClick = { controller.shareBackup() },
+                tint = C.Muted,
+                size = 34.dp,
+                iconSize = 17.dp,
+            )
+            IconBtn(
+                icon = AppIcons.upload,
+                contentDescription = "Importar backup",
+                onClick = {
+                    actions.pickBackup()
+                    onNavigate()
+                },
+                tint = C.Muted,
+                size = 34.dp,
+                iconSize = 17.dp,
             )
         }
     }

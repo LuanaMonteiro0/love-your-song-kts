@@ -52,6 +52,10 @@ class IconsTest {
             "copy" to AppIcons.copy,
             "link" to AppIcons.link,
             "download" to AppIcons.download,
+            "upload" to AppIcons.upload,
+            "sort" to AppIcons.sort,
+            "grip" to AppIcons.grip,
+            "maximize" to AppIcons.maximize,
         )
         for ((name, icon) in icons) {
             assertEquals(name, icon.name)

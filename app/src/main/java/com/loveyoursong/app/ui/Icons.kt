@@ -388,4 +388,38 @@ object AppIcons {
             strokePath(lineD(12f, 15f, 12f, 3f))
         }
     }
+
+    val upload: ImageVector by lazy {
+        buildIcon("upload") {
+            strokePath("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4")
+            strokePath(polylineD(7f, 8f, 12f, 3f, 17f, 8f))
+            strokePath(lineD(12f, 3f, 12f, 15f))
+        }
+    }
+
+    val sort: ImageVector by lazy {
+        buildIcon("sort") {
+            fillPath("M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z")
+        }
+    }
+
+    val grip: ImageVector by lazy {
+        buildIcon("grip") {
+            fillPath(circleD(9f, 6f, 1.5f))
+            fillPath(circleD(15f, 6f, 1.5f))
+            fillPath(circleD(9f, 12f, 1.5f))
+            fillPath(circleD(15f, 12f, 1.5f))
+            fillPath(circleD(9f, 18f, 1.5f))
+            fillPath(circleD(15f, 18f, 1.5f))
+        }
+    }
+
+    val maximize: ImageVector by lazy {
+        buildIcon("maximize") {
+            strokePath("M8 3H5a2 2 0 0 0-2 2v3")
+            strokePath("M21 8V5a2 2 0 0 0-2-2h-3")
+            strokePath("M3 16v3a2 2 0 0 0 2 2h3")
+            strokePath("M16 21h3a2 2 0 0 0 2-2v-3")
+        }
+    }
 }

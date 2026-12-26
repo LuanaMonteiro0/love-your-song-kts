@@ -68,11 +68,18 @@ private const val END_OFFSET_MS = 900L
  * automática que pausa por 3,6 s após o usuário rolar) ou simples (texto corrido).
  */
 @Composable
-fun LyricsView(lyrics: Lyrics, offsetMs: Int, modifier: Modifier = Modifier, onSeek: (Long) -> Unit) {
+fun LyricsView(
+    lyrics: Lyrics,
+    offsetMs: Int,
+    modifier: Modifier = Modifier,
+    onSeek: (Long) -> Unit,
+    large: Boolean = false,
+) {
     val controller = LocalAppController.current
+    val scale = if (large) 1.42f else 1f
     val synced = lyrics.synced && lyrics.timedCount > 0
     if (!synced) {
-        PlainLyrics(lyrics, modifier)
+        PlainLyrics(lyrics, modifier, scale)
         return
     }
 
@@ -120,7 +127,7 @@ fun LyricsView(lyrics: Lyrics, offsetMs: Int, modifier: Modifier = Modifier, onS
         // Espera o primeiro layout da lista para conhecer a altura visível.
         if (listState.layoutInfo.totalItemsCount == 0) delay(80)
         val viewport = listState.layoutInfo.viewportSize.height
-        val approx = with(density) { 48.dp.roundToPx() }
+        val approx = with(density) { (48f * scale).dp.roundToPx() }
         val scrollOffset = if (viewport > 0) -(viewport / 2 - approx / 2) else 0
         programmaticUntil.value = SystemClock.uptimeMillis() + 1400L
         runCatching { listState.animateScrollToItem(target, scrollOffset) }
@@ -157,6 +164,7 @@ fun LyricsView(lyrics: Lyrics, offsetMs: Int, modifier: Modifier = Modifier, onS
                 lineStart = start,
                 lineEnd = end,
                 onClick = { seekToLine(line) },
+                scale = scale,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
             )
         }
@@ -206,17 +214,18 @@ private fun SyncedLine(
     lineStart: Long,
     lineEnd: Long,
     onClick: () -> Unit,
+    scale: Float,
     modifier: Modifier = Modifier,
 ) {
     val timed = line.startMs != null
     val base = if (timed) modifier.clickable(onClick = onClick) else modifier
     Column(
-        modifier = base.padding(vertical = if (active) 10.dp else 7.dp),
+        modifier = base.padding(vertical = (if (active) 10f else 7f).times(if (scale > 1f) 1.35f else 1f).dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         when {
             active && line.hasWordTiming && line.text.isNotBlank() -> {
-                KaraokeLine(line = line, displayPos = displayPos, lineEnd = lineEnd)
+                KaraokeLine(line = line, displayPos = displayPos, lineEnd = lineEnd, scale = scale)
             }
             active -> {
                 Text(
@@ -225,8 +234,8 @@ private fun SyncedLine(
                         color = C.Accent,
                         fontFamily = SerifFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 21.sp,
-                        lineHeight = 29.sp,
+                        fontSize = (21f * scale).sp,
+                        lineHeight = (29f * scale).sp,
                         textAlign = TextAlign.Center,
                         shadow = Shadow(color = C.Accent.copy(alpha = 0.55f), offset = Offset.Zero, blurRadius = 18f),
                     ),
@@ -239,8 +248,8 @@ private fun SyncedLine(
                         color = C.Text.copy(alpha = 0.58f),
                         fontFamily = SerifFamily,
                         fontWeight = FontWeight.Medium,
-                        fontSize = 17.5.sp,
-                        lineHeight = 25.sp,
+                        fontSize = (17.5f * scale).sp,
+                        lineHeight = (25f * scale).sp,
                         textAlign = TextAlign.Center,
                     ),
                 )
@@ -263,13 +272,13 @@ private fun SyncedLine(
 }
 
 @Composable
-private fun KaraokeLine(line: LyricLine, displayPos: Long, lineEnd: Long) {
+private fun KaraokeLine(line: LyricLine, displayPos: Long, lineEnd: Long, scale: Float = 1f) {
     val measurer: TextMeasurer = rememberTextMeasurer()
-    BoxWithConstraints(Modifier.fillMaxWidth().height(36.dp), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height((36f * scale).dp), contentAlignment = Alignment.Center) {
         val maxWidth = constraints.maxWidth
         val text = line.text.ifBlank { "♪" }
-        val layout = remember(text, maxWidth) {
-            var fontSize = 21f
+        val layout = remember(text, maxWidth, scale) {
+            var fontSize = 21f * scale
             var result = measurer.measure(
                 text = AnnotatedString(text),
                 style = TextStyle(fontFamily = SerifFamily, fontWeight = FontWeight.Bold, fontSize = fontSize.sp, color = C.Text),
@@ -344,7 +353,7 @@ private fun karaokeFraction(line: LyricLine, posMs: Long, lineEndMs: Long): Floa
 }
 
 @Composable
-private fun PlainLyrics(lyrics: Lyrics, modifier: Modifier = Modifier) {
+private fun PlainLyrics(lyrics: Lyrics, modifier: Modifier = Modifier, scale: Float = 1f) {
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 36.dp),
@@ -357,11 +366,11 @@ private fun PlainLyrics(lyrics: Lyrics, modifier: Modifier = Modifier) {
                     color = C.Text.copy(alpha = 0.86f),
                     fontFamily = SerifFamily,
                     fontWeight = FontWeight.Medium,
-                    fontSize = 17.sp,
-                    lineHeight = 25.sp,
+                    fontSize = (17f * scale).sp,
+                    lineHeight = (25f * scale).sp,
                     textAlign = TextAlign.Center,
                 ),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = (5f * scale).dp),
             )
         }
     }
