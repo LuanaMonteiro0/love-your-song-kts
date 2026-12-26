@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Love Your Song</string>
+    <string name="shortcut_shuffle_short">Aleatório</string>
+    <string name="shortcut_shuffle_long">Tocar todas no aleatório</string>
+    <string name="shortcut_favorites_short">Favoritas</string>
+    <string name="shortcut_favorites_long">Abrir favoritas</string>
+    <string name="shortcut_now_short">Tocando agora</string>
+    <string name="shortcut_now_long">Abrir a tela de reprodução</string>
+    <string name="widget_cover_desc">Capa da música</string>
+    <string name="widget_empty_subtitle">Escolha uma música no app</string>
+    <string name="widget_toggle_desc">Tocar ou pausar</string>
+    <string name="widget_next_desc">Próxima música</string>
+    <string name="widget_prev_desc">Música anterior</string>
 </resources>

@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (savedInstanceState == null) handleViewIntent(intent)
+        if (savedInstanceState == null) handleIncomingIntent(intent)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 controller.engine.events.collect { event ->
@@ -92,13 +92,60 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleViewIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleViewIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_VIEW) return
-        val data = intent.data ?: return
-        controller.handleOpenWith(data)
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                val data = intent.data ?: return
+                if (looksLikeLrc(data, intent.type)) controller.handleOpenLrc(data)
+                else controller.handleOpenWith(data)
+            }
+            Intent.ACTION_SEND -> {
+                val uris = streamUris(intent)
+                if (uris.size > 1) controller.handleOpenMultiple(uris)
+                else uris.firstOrNull()?.let { controller.handleOpenWith(it) }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = streamUris(intent)
+                if (uris.isNotEmpty()) controller.handleOpenMultiple(uris)
+            }
+            ACTION_SHUFFLE -> controller.playShuffleAll()
+            ACTION_FAVORITES -> controller.goFavorites()
+            ACTION_NOW_PLAYING, ACTION_WIDGET_OPEN -> controller.openNowPlayingFromShortcut()
+        }
+    }
+
+    private fun looksLikeLrc(uri: android.net.Uri, mime: String?): Boolean {
+        val path = uri.lastPathSegment.orEmpty()
+        if (path.endsWith(".lrc", ignoreCase = true)) return true
+        val display = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull().orEmpty()
+        if (display.endsWith(".lrc", ignoreCase = true)) return true
+        return mime in setOf("text/x-lrc", "application/x-lrc", "audio/x-lrc")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun streamUris(intent: Intent): List<android.net.Uri> {
+        val list = ArrayList<android.net.Uri>()
+        if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            intent.getParcelableArrayListExtra<android.net.Uri>(Intent.EXTRA_STREAM)?.let { list.addAll(it) }
+        } else {
+            intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)?.let { list.add(it) }
+        }
+        if (list.isEmpty()) {
+            val clip = intent.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { list.add(it) }
+            }
+        }
+        if (list.isEmpty()) intent.data?.let { list.add(it) }
+        return list.filterNotNull()
     }
 
     override fun onStart() {
@@ -146,5 +193,9 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val REQUEST_NOTIFICATIONS = 1001
+        const val ACTION_SHUFFLE = "com.loveyoursong.app.action.SHUFFLE"
+        const val ACTION_FAVORITES = "com.loveyoursong.app.action.FAVORITES"
+        const val ACTION_NOW_PLAYING = "com.loveyoursong.app.action.NOW_PLAYING"
+        const val ACTION_WIDGET_OPEN = "com.loveyoursong.app.action.WIDGET_OPEN"
     }
 }

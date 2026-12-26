@@ -6,7 +6,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.loveyoursong.app.core.AlbumGroup
 import com.loveyoursong.app.core.FilterMode
@@ -16,6 +18,7 @@ import com.loveyoursong.app.core.MAX_OFFSET_MS
 import com.loveyoursong.app.core.MIN_OFFSET_MS
 import com.loveyoursong.app.core.PathTools
 import com.loveyoursong.app.core.Playlist
+import com.loveyoursong.app.core.SortMode
 import com.loveyoursong.app.core.Store
 import com.loveyoursong.app.core.Track
 import com.loveyoursong.app.core.compareNatural
@@ -23,12 +26,16 @@ import com.loveyoursong.app.core.filterTracks
 import com.loveyoursong.app.core.findSameMusic
 import com.loveyoursong.app.core.groupTracksByAlbum
 import com.loveyoursong.app.core.isSupportedAudio
+import com.loveyoursong.app.core.sortTracks
 import com.loveyoursong.app.data.CoverRepository
 import com.loveyoursong.app.data.FolderScanner
 import com.loveyoursong.app.data.LyricsRepository
 import com.loveyoursong.app.data.MetadataReader
+import com.loveyoursong.app.data.ReplayGainReader
+import com.loveyoursong.app.playback.EqualizerController
 import com.loveyoursong.app.playback.PlaybackEngine
 import com.loveyoursong.app.playback.PlaybackService
+import com.loveyoursong.app.system.PlayerWidgets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,8 +48,11 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-enum class NavSection { NOW_PLAYING, LIBRARY, ALBUMS, FAVORITES, FOLDER, PLAYLIST }
+enum class NavSection { NOW_PLAYING, LIBRARY, ALBUMS, FAVORITES, FOLDER, PLAYLIST, RECENT, TOP_PLAYED }
 
 data class NavTarget(
     val section: NavSection = NavSection.LIBRARY,
@@ -89,6 +99,19 @@ class AppController(val app: Application) {
     val favorites = MutableStateFlow<Set<String>>(store.favoriteKeys.toSet())
     val folders = MutableStateFlow(store.folders)
     val playlists = MutableStateFlow(store.playlists)
+    val recentKeys = MutableStateFlow(store.recentKeysView)
+    val playCounts = MutableStateFlow(store.playCountsView)
+    val sortMode = MutableStateFlow(SortMode.fromKey(store.sortMode))
+    val eqPreset = MutableStateFlow(store.eqPreset)
+    val replayGainEnabled = MutableStateFlow(store.replayGain)
+
+    val equalizer = EqualizerController()
+    private val rgCache = HashMap<String, Float?>()
+
+    /** Timer para dormir: instante de término (relógio monotônico) ou pausa no fim da faixa. */
+    val sleepTimerEndsAt = MutableStateFlow<Long?>(null)
+    val sleepTimerAtTrackEnd = MutableStateFlow(false)
+    private var sleepJob: Job? = null
 
     // Navegação e filtros
     val nav = MutableStateFlow(NavTarget())
@@ -123,22 +146,42 @@ class AppController(val app: Application) {
             store.volume = st.volume
             store.shuffle = st.shuffle
             store.repeat = st.repeat
+            store.playbackSpeed = st.speed
+            store.skipSilence = st.skipSilence
             saveSoon()
         }
-        engine.applySettings(store.shuffle, store.repeat, store.volume)
+        engine.applySettings(
+            store.shuffle,
+            store.repeat,
+            store.volume,
+            store.playbackSpeed,
+            store.skipSilence,
+        )
 
         scope.launch {
             engine.events.collect { event ->
                 when (event) {
                     is PlaybackEngine.ErrorEvent -> toast("Não foi possível tocar esta música.", ToastKind.ERROR)
                     is PlaybackEngine.MissingEvent -> toast("Arquivo não encontrado: \"${event.name}\".", ToastKind.ERROR)
-                    is PlaybackEngine.PlaybackStartedEvent -> ensurePlaybackService()
+                    is PlaybackEngine.PlaybackStartedEvent -> {
+                        ensurePlaybackService()
+                        attachEqualizer()
+                    }
+                    is PlaybackEngine.TrackStartedEvent -> recordPlay(event.key)
+                    is PlaybackEngine.SleepTimerFiredEvent -> {
+                        if (event.atTrackEnd) {
+                            sleepTimerAtTrackEnd.value = false
+                            toast("Reprodução pausada no fim da faixa.", ToastKind.INFO)
+                        }
+                    }
                 }
             }
         }
 
         scope.launch {
             var lastKey: String? = null
+            var lastWidgetKey: String? = "unset"
+            var lastWidgetPlaying: Boolean? = null
             engine.state.collect { st ->
                 val track = st.track
                 val key = track?.key
@@ -149,6 +192,13 @@ class AppController(val app: Application) {
                         saveSoon()
                     }
                     refreshCurrentLyrics()
+                    applyReplayGainFor(track)
+                }
+                if (st.isPlaying) attachEqualizer()
+                if (key != lastWidgetKey || st.isPlaying != lastWidgetPlaying) {
+                    lastWidgetKey = key
+                    lastWidgetPlaying = st.isPlaying
+                    PlayerWidgets.requestUpdate(app)
                 }
             }
         }
@@ -339,6 +389,54 @@ class AppController(val app: Application) {
         currentLrcIsCustom.value = isCustom
         currentLyricsKind.value = if (lyrics == null) "none" else LrcParser.kind(lyrics)
         lyricsOffset.value = store.lyricsOffset(track.path)
+
+        if (lyrics == null) {
+            // Sem .lrc manual/lateral: tenta a letra embutida nas etiquetas do áudio (fora da thread principal).
+            val wantedKey = track.key
+            scope.launch {
+                val embedded = withContext(Dispatchers.IO) { lyricsRepo.loadEmbedded(track.path) }
+                if (engine.state.value.track?.key != wantedKey) return@launch
+                if (currentLyrics.value != null) return@launch
+                if (embedded != null && !embedded.isEmpty) {
+                    currentLyrics.value = embedded
+                    currentLrcSource.value = "tags"
+                    currentLrcIsCustom.value = false
+                    currentLyricsKind.value = LrcParser.kind(embedded)
+                }
+            }
+        }
+    }
+
+    /** Trecho da letra para compartilhar como imagem: verso ativo (ou próximos) / primeiras linhas. */
+    fun currentLyricSnippet(): String? {
+        val lyrics = currentLyrics.value ?: return null
+        if (lyrics.isEmpty) return null
+        if (currentLyricsKind.value == "synced" && lyrics.timedCount > 0) {
+            val pos = engine.position.value + lyricsOffset.value
+            val idx = lyrics.activeIndex(pos)
+            if (idx >= 0) {
+                val lines = ArrayList<String>()
+                val active = lyrics.lines.getOrNull(idx)?.text?.trim().orEmpty()
+                if (active.isNotEmpty()) lines.add(active)
+                for (i in idx + 1 until lyrics.lines.size) {
+                    val line = lyrics.lines[i]
+                    if (line.startMs == null) continue
+                    val text = line.text.trim()
+                    if (text.isEmpty()) continue
+                    lines.add(text)
+                    if (lines.size >= 3) break
+                }
+                if (lines.isNotEmpty()) return lines.joinToString("\n")
+            }
+            val first = lyrics.lines.firstOrNull { it.startMs != null && it.text.isNotBlank() }?.text?.trim()
+            if (!first.isNullOrEmpty()) return first
+        }
+        val plain = lyrics.lines.asSequence()
+            .map { it.text.trim() }
+            .filter { it.isNotEmpty() }
+            .take(5)
+            .toList()
+        return plain.joinToString("\n").ifBlank { null }
     }
 
     /** Associa um arquivo `.lrc` escolhido pelo usuário à faixa atual (tem prioridade sobre o lateral). */
@@ -417,6 +515,20 @@ class AppController(val app: Application) {
         clearAlbumDetail()
     }
 
+    fun goRecent() {
+        nav.value = NavTarget(NavSection.RECENT)
+        filterMode.value = FilterMode.ALL
+        albumView.value = AlbumViewMode.TRACKS
+        clearAlbumDetail()
+    }
+
+    fun goTopPlayed() {
+        nav.value = NavTarget(NavSection.TOP_PLAYED)
+        filterMode.value = FilterMode.ALL
+        albumView.value = AlbumViewMode.TRACKS
+        clearAlbumDetail()
+    }
+
     fun goFolder(folder: String) {
         nav.value = NavTarget(NavSection.FOLDER, folder = folder)
         albumView.value = AlbumViewMode.TRACKS
@@ -480,14 +592,54 @@ class AppController(val app: Application) {
 
     fun activeFolder(): String? = if (nav.value.section == NavSection.FOLDER) nav.value.folder else null
 
-    fun visibleTracks(): List<Track> = filterTracks(
-        tracks = tracks.value,
-        folder = activeFolder(),
-        filter = filterMode.value,
-        favoriteKeys = favorites.value,
-        lrcStates = lrcStates.value,
-        query = searchQuery.value,
-    )
+    /** Faixas tocadas recentemente (mais recente primeiro), resolvidas para a biblioteca. */
+    fun recentTracks(): List<Track> = recentKeys.value.mapNotNull { key -> libraryByKey[key] ?: externalByKey[key] }
+
+    /** Faixas mais tocadas, da mais para a menos tocada. */
+    fun mostPlayedTracks(): List<Track> = playCounts.value.entries
+        .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+        .mapNotNull { entry -> libraryByKey[entry.key] ?: externalByKey[entry.key] }
+
+    private fun recordPlay(key: String) {
+        store.recordPlay(key)
+        recentKeys.value = store.recentKeysView
+        playCounts.value = store.playCountsView
+        saveSoon()
+    }
+
+    fun visibleTracks(): List<Track> {
+        val section = nav.value.section
+        val base = when (section) {
+            NavSection.RECENT -> filterTracks(
+                tracks = recentTracks(),
+                folder = null,
+                filter = filterMode.value,
+                favoriteKeys = favorites.value,
+                lrcStates = lrcStates.value,
+                query = searchQuery.value,
+            )
+            NavSection.TOP_PLAYED -> filterTracks(
+                tracks = mostPlayedTracks(),
+                folder = null,
+                filter = filterMode.value,
+                favoriteKeys = favorites.value,
+                lrcStates = lrcStates.value,
+                query = searchQuery.value,
+            )
+            else -> filterTracks(
+                tracks = tracks.value,
+                folder = activeFolder(),
+                filter = filterMode.value,
+                favoriteKeys = favorites.value,
+                lrcStates = lrcStates.value,
+                query = searchQuery.value,
+            )
+        }
+        return when (section) {
+            NavSection.PLAYLIST, NavSection.RECENT, NavSection.TOP_PLAYED -> base
+            else -> sortTracks(base, sortMode.value)
+        }
+    }
 
     fun currentAlbums(): List<AlbumGroup> = groupTracksByAlbum(visibleTracks())
 
@@ -725,13 +877,227 @@ class AppController(val app: Application) {
         toast("Local do arquivo copiado.", ToastKind.SUCCESS)
     }
 
-    /** Música aberta por "Abrir com" em outro app: toca na hora, sem entrar na biblioteca. */
-    fun handleOpenWith(uri: Uri) {
-        val resolver = app.contentResolver
+    // -- ordenação, equalizador, replaygain, timer, loop ---------------------
+
+    fun setSortMode(mode: SortMode) {
+        if (sortMode.value == mode) return
+        sortMode.value = mode
+        store.sortMode = mode.key
+        saveSoon()
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun attachEqualizer() {
+        val sessionId = runCatching { engine.player.audioSessionId }.getOrDefault(0)
+        if (sessionId <= 0) return
+        equalizer.ensureAttached(sessionId, store.eqPreset)
+    }
+
+    fun equalizerPresetNames(): List<String> {
+        attachEqualizer()
+        return equalizer.presetNames()
+    }
+
+    fun setEqPreset(index: Int) {
+        store.eqPreset = index
+        eqPreset.value = index
+        saveSoon()
+        if (index < 0) {
+            attachEqualizer()
+            equalizer.applyPreset(-1)
+            toast("Equalizador desligado.", ToastKind.INFO)
+            return
+        }
+        attachEqualizer()
+        val ok = equalizer.isAttached() && equalizer.applyPreset(index)
+        if (ok) {
+            val name = equalizer.presetNames().getOrNull(index) ?: "preset $index"
+            toast("Equalizador: $name.", ToastKind.SUCCESS)
+        } else {
+            toast("Equalizador não disponível neste aparelho.", ToastKind.INFO)
+        }
+    }
+
+    private fun applyReplayGainFor(track: Track?) {
+        if (track == null || !replayGainEnabled.value) {
+            engine.setReplayGainDb(null)
+            return
+        }
+        val key = track.key
+        if (rgCache.containsKey(key)) {
+            engine.setReplayGainDb(rgCache[key])
+            return
+        }
+        engine.setReplayGainDb(null)
+        scope.launch {
+            val gain = withContext(Dispatchers.IO) { ReplayGainReader.read(app, track.path) }
+            rgCache[key] = gain
+            if (engine.state.value.track?.key == key && replayGainEnabled.value) {
+                engine.setReplayGainDb(gain)
+            }
+        }
+    }
+
+    fun toggleReplayGain() {
+        val next = !replayGainEnabled.value
+        replayGainEnabled.value = next
+        store.replayGain = next
+        saveSoon()
+        if (next) {
+            applyReplayGainFor(engine.state.value.track)
+            toast("Normalização de volume ativada (ReplayGain).", ToastKind.SUCCESS)
+        } else {
+            engine.setReplayGainDb(null)
+            toast("Normalização de volume desativada.", ToastKind.INFO)
+        }
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        if (minutes <= 0) return
+        sleepJob?.cancel()
+        engine.stopAtEndOnce = false
+        sleepTimerAtTrackEnd.value = false
+        val endAt = SystemClock.elapsedRealtime() + minutes * 60_000L
+        sleepTimerEndsAt.value = endAt
+        sleepJob = scope.launch {
+            delay(minutes * 60_000L)
+            if (sleepTimerEndsAt.value == endAt) {
+                sleepTimerEndsAt.value = null
+                engine.fadeOutAndPause {
+                    toast("Timer concluído: reprodução pausada.", ToastKind.INFO)
+                }
+            }
+        }
+        toast("Timer para dormir: pausa em $minutes min.", ToastKind.SUCCESS)
+    }
+
+    fun setSleepTimerAtTrackEnd() {
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepTimerEndsAt.value = null
+        engine.stopAtEndOnce = true
+        sleepTimerAtTrackEnd.value = true
+        toast("Timer para dormir: pausa ao fim desta faixa.", ToastKind.SUCCESS)
+    }
+
+    fun cancelSleepTimer() {
+        if (sleepTimerEndsAt.value == null && !sleepTimerAtTrackEnd.value) return
+        sleepJob?.cancel()
+        sleepJob = null
+        engine.stopAtEndOnce = false
+        sleepTimerEndsAt.value = null
+        sleepTimerAtTrackEnd.value = false
+        toast("Timer para dormir desligado.", ToastKind.INFO)
+    }
+
+    /** Marca A, depois B, depois desliga o loop A–B (com avisos). */
+    fun toggleLoopPoint() {
+        val st = engine.state.value
+        when {
+            st.loopStartMs == null -> {
+                engine.markLoopPointA()
+                toast("Ponto A marcado.", ToastKind.SUCCESS)
+            }
+            st.loopEndMs == null -> {
+                if (engine.markLoopPointB()) toast("Loop A–B ativado.", ToastKind.SUCCESS)
+                else toast("Avance pelo menos 0,5 s depois do ponto A para marcar o B.", ToastKind.INFO)
+            }
+            else -> {
+                engine.clearLoop()
+                toast("Loop A–B desligado.", ToastKind.INFO)
+            }
+        }
+    }
+
+    // -- fila, seleção múltipla e atalhos ------------------------------------
+
+    fun playNext(track: Track) {
+        val st = engine.state.value
+        if (st.track == null) {
+            playFromLibrary(track)
+            return
+        }
+        val n = engine.addToQueueNext(listOf(track))
+        if (n > 0) toast("Tocará em seguida.", ToastKind.SUCCESS)
+        else toast("Essa música já está tocando.", ToastKind.INFO)
+    }
+
+    fun playNextTracks(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val n = engine.addToQueueNext(tracks)
+        if (n > 0) {
+            toast(
+                if (n == 1) "1 música adicionada para tocar em seguida." else "$n músicas adicionadas para tocar em seguida.",
+                ToastKind.SUCCESS,
+            )
+        } else {
+            toast("Nada foi adicionado à fila.", ToastKind.INFO)
+        }
+    }
+
+    fun addFavorites(tracks: List<Track>) {
+        var added = 0
+        for (track in tracks) {
+            if (!store.isFavorite(track.path)) {
+                store.setFavorite(track.path, true)
+                added++
+            }
+        }
+        favorites.value = store.favoriteKeys.toSet()
+        saveSoon()
+        toast(
+            if (added > 0) {
+                if (added == 1) "1 música adicionada às favoritas." else "$added músicas adicionadas às favoritas."
+            } else "As músicas selecionadas já estão nas favoritas.",
+            if (added > 0) ToastKind.SUCCESS else ToastKind.INFO,
+        )
+    }
+
+    fun addTracksToPlaylist(playlistId: String, tracks: List<Track>) {
+        val playlist = store.findPlaylist(playlistId) ?: return
+        var added = 0
+        for (track in tracks) {
+            if (store.addToPlaylist(playlistId, track.path)) added++
+        }
+        if (added > 0) {
+            playlists.value = store.playlists
+            saveSoon()
+            toast(
+                if (added == 1) "1 música adicionada a \"${playlist.name}\"." else "$added músicas adicionadas a \"${playlist.name}\".",
+                ToastKind.SUCCESS,
+            )
+        } else {
+            toast("Essas músicas já estão em \"${playlist.name}\".", ToastKind.INFO)
+        }
+    }
+
+    fun playShuffleAll() {
+        val list = tracks.value
+        if (list.isEmpty()) {
+            toast("Adicione músicas à biblioteca para tocar no aleatório.", ToastKind.INFO)
+            return
+        }
+        engine.setShuffle(true)
+        val start = list.randomOrNull() ?: list.first()
+        engine.playTracks(list, start.path)
+        goNowPlaying()
+    }
+
+    fun openNowPlayingFromShortcut() {
+        if (engine.state.value.track == null) {
+            toast("Nada tocando no momento.", ToastKind.INFO)
+            return
+        }
+        goNowPlaying()
+    }
+
+    // -- abrir com: áudio, .lrc, múltiplos áudios ----------------------------
+
+    private fun queryNameAndSize(uri: Uri): Pair<String, Long> {
         var displayName = PathTools.fileName(uri.toString()).ifBlank { "música" }
         var size = 0L
         runCatching {
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (nameIndex >= 0 && !cursor.isNull(nameIndex)) displayName = cursor.getString(nameIndex) ?: displayName
@@ -740,11 +1106,19 @@ class AppController(val app: Application) {
                 }
             }
         }
-        val name = displayName
-        val looksLikeAudio = isSupportedAudio(name) ||
-            runCatching { resolver.getType(uri)?.startsWith("audio/") == true }.getOrDefault(false) ||
+        return displayName to size
+    }
+
+    private fun looksLikeAudio(uri: Uri, name: String): Boolean {
+        return isSupportedAudio(name) ||
+            runCatching { app.contentResolver.getType(uri)?.startsWith("audio/") == true }.getOrDefault(false) ||
             name.substringAfterLast('.', "").lowercase() in setOf("mp3", "flac", "wav", "ogg", "opus", "m4a", "mp4", "aac", "wma")
-        if (!looksLikeAudio) {
+    }
+
+    /** Música aberta por "Abrir com" em outro app: toca na hora, sem entrar na biblioteca. */
+    fun handleOpenWith(uri: Uri) {
+        val (name, size) = queryNameAndSize(uri)
+        if (!looksLikeAudio(uri, name)) {
             toast("Formato de áudio não suportado: \"$name\".", ToastKind.ERROR)
             return
         }
@@ -765,6 +1139,141 @@ class AppController(val app: Application) {
             }
             goNowPlaying()
         }
+    }
+
+    /** Vários áudios abertos de uma vez ("Compartilhar" / "Abrir com" múltiplo): toca todos em fila. */
+    fun handleOpenMultiple(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        scope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                uris.take(60).mapNotNull { uri ->
+                    val (name, size) = queryNameAndSize(uri)
+                    if (!looksLikeAudio(uri, name)) return@mapNotNull null
+                    val track = metadataReader.read(uri.toString(), name, size, 0L)
+                    externalByKey[track.key] = track
+                    track
+                }
+            }
+            if (resolved.isEmpty()) {
+                toast("Nenhum arquivo de áudio suportado foi encontrado.", ToastKind.ERROR)
+                return@launch
+            }
+            val list = resolved.map { track ->
+                libraryByKey[track.key] ?: findSameMusic(track, tracks.value) ?: track
+            }.distinctBy { it.key }
+            engine.playTracks(list, list.first().path)
+            if (list.size == 1) toast("1 música aberta.", ToastKind.SUCCESS)
+            else toast("${list.size} músicas adicionadas à fila.", ToastKind.SUCCESS)
+            goNowPlaying()
+        }
+    }
+
+    /** Arquivo `.lrc` aberto por "Abrir com": associa à faixa atual ou à de mesmo nome na biblioteca. */
+    fun handleOpenLrc(uri: Uri) {
+        val uriText = uri.toString()
+        val lyrics = lyricsRepo.load(uriText)
+        if (lyrics == null || lyrics.isEmpty) {
+            toast("Não foi possível ler a letra .lrc.", ToastKind.ERROR)
+            return
+        }
+        val (name, _) = queryNameAndSize(uri)
+        val base = name.substringBeforeLast('.', name).trim().lowercase()
+        val current = engine.state.value.track
+        val matched = tracks.value.firstOrNull { PathTools.fileStem(it.path).lowercase() == base } ?: current
+        if (matched == null) {
+            toast("Toque uma música (ou tenha uma com o mesmo nome na biblioteca) para associar a letra.", ToastKind.INFO)
+            return
+        }
+        runCatching {
+            app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        store.setLrc(matched.path, uriText)
+        val key = uriText
+        kindCache[key] = LrcParser.kind(lyrics)
+        recomputeLyricsStates()
+        if (current?.key == matched.key) refreshCurrentLyrics()
+        saveSoon()
+        val title = matched.title.ifBlank { PathTools.fileStem(matched.path) }
+        toast("Letra associada a \"$title\".", ToastKind.SUCCESS)
+    }
+
+    // -- backup --------------------------------------------------------------
+
+    fun shareBackup() {
+        scope.launch {
+            val file = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(app.cacheDir, "backup").apply { mkdirs() }
+                    val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+                    val out = File(dir, "love-your-song-backup-$stamp.json")
+                    out.writeText(store.exportBackupJson(), Charsets.UTF_8)
+                    out
+                }.getOrNull()
+            }
+            if (file == null) {
+                toast("Não foi possível gerar o backup.", ToastKind.ERROR)
+                return@launch
+            }
+            runCatching {
+                val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "Backup do Love Your Song")
+                    clipData = ClipData.newRawUri("backup", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                app.startActivity(
+                    Intent.createChooser(send, "Exportar backup").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure { toast("Não foi possível compartilhar o backup.", ToastKind.ERROR) }
+        }
+    }
+
+    fun importBackupFromUri(uri: Uri) {
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                }.getOrNull()
+            }
+            if (text == null) {
+                toast("Não foi possível ler o arquivo de backup.", ToastKind.ERROR)
+                return@launch
+            }
+            if (!store.importBackupJson(text)) {
+                toast("Arquivo de backup inválido.", ToastKind.ERROR)
+                return@launch
+            }
+            applyImportedState()
+            saveNow()
+            toast("Backup restaurado.", ToastKind.SUCCESS)
+        }
+    }
+
+    private fun applyImportedState() {
+        favorites.value = store.favoriteKeys.toSet()
+        folders.value = store.folders
+        playlists.value = store.playlists
+        handsFree.value = store.handsFree
+        sortMode.value = SortMode.fromKey(store.sortMode)
+        recentKeys.value = store.recentKeysView
+        playCounts.value = store.playCountsView
+        eqPreset.value = store.eqPreset
+        replayGainEnabled.value = store.replayGain
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepTimerEndsAt.value = null
+        sleepTimerAtTrackEnd.value = false
+        engine.stopAtEndOnce = false
+        engine.applySettings(store.shuffle, store.repeat, store.volume, store.playbackSpeed, store.skipSilence)
+        attachEqualizer()
+        if (store.eqPreset >= 0) equalizer.applyPreset(store.eqPreset)
+        recomputeLyricsStates()
+        refreshCurrentLyrics()
+        applyReplayGainFor(engine.state.value.track)
+        PlayerWidgets.requestUpdate(app)
+        startScan()
     }
 
     // -- persistência --------------------------------------------------------

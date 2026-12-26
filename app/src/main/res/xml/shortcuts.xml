@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="shuffle"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@drawable/ic_shortcut_shuffle"
+        android:shortcutShortLabel="@string/shortcut_shuffle_short"
+        android:shortcutLongLabel="@string/shortcut_shuffle_long">
+        <intent
+            android:action="com.loveyoursong.app.action.SHUFFLE"
+            android:targetPackage="com.loveyoursong.app"
+            android:targetClass="com.loveyoursong.app.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="favorites"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@drawable/ic_notif_favorite"
+        android:shortcutShortLabel="@string/shortcut_favorites_short"
+        android:shortcutLongLabel="@string/shortcut_favorites_long">
+        <intent
+            android:action="com.loveyoursong.app.action.FAVORITES"
+            android:targetPackage="com.loveyoursong.app"
+            android:targetClass="com.loveyoursong.app.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="now_playing"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@drawable/ic_shortcut_now"
+        android:shortcutShortLabel="@string/shortcut_now_short"
+        android:shortcutLongLabel="@string/shortcut_now_long">
+        <intent
+            android:action="com.loveyoursong.app.action.NOW_PLAYING"
+            android:targetPackage="com.loveyoursong.app"
+            android:targetClass="com.loveyoursong.app.MainActivity" />
+    </shortcut>
+</shortcuts>

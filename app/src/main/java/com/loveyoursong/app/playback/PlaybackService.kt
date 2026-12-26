@@ -1,18 +1,29 @@
 package com.loveyoursong.app.playback
 
 import android.content.Intent
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.loveyoursong.app.LoveYourSongApp
+import com.loveyoursong.app.R
+import com.loveyoursong.app.ToastKind
 
 /**
  * Serviço de reprodução em segundo plano com notificação (Media3 MediaSessionService).
  * Usa o mesmo ExoPlayer do PlaybackEngine e expõe a fila própria nos comandos de
  * próximo/anterior, inclusive em fones de ouvido e na tela de bloqueio.
+ *
+ * A notificação ganha duas ações extras: Favoritar (alterna a música atual) e Handsfree
+ * (alterna o modo tela sempre ativa, que só vale com o app em primeiro plano).
  */
 class PlaybackService : MediaSessionService() {
 
@@ -20,9 +31,58 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val engine = (application as LoveYourSongApp).controller.engine
-        session = MediaSession.Builder(this, QueuePlayer(engine)).build()
+        val app = application as LoveYourSongApp
+        val engine = app.controller.engine
+        session = MediaSession.Builder(this, QueuePlayer(engine))
+            .setCallback(object : MediaSession.Callback {
+                @OptIn(UnstableApi::class)
+                override fun onConnect(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                ): MediaSession.ConnectionResult {
+                    val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                        .add(SessionCommand(ACTION_FAVORITE, Bundle.EMPTY))
+                        .add(SessionCommand(ACTION_HANDSFREE, Bundle.EMPTY))
+                        .build()
+                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                        .setAvailableSessionCommands(commands)
+                        .setCustomLayout(buildNotificationButtons())
+                        .build()
+                }
+
+                override fun onCustomCommand(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                    customCommand: SessionCommand,
+                    args: Bundle,
+                ): ListenableFuture<SessionResult> {
+                    val controller = (application as LoveYourSongApp).controller
+                    when (customCommand.customAction) {
+                        ACTION_FAVORITE -> {
+                            val track = controller.engine.state.value.track
+                            if (track != null) controller.toggleFavorite(track)
+                            else controller.toast("Nada tocando no momento.", ToastKind.INFO)
+                        }
+                        ACTION_HANDSFREE -> controller.toggleHandsFree()
+                    }
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+            })
+            .build()
     }
+
+    private fun buildNotificationButtons(): List<CommandButton> = listOf(
+        CommandButton.Builder()
+            .setSessionCommand(SessionCommand(ACTION_FAVORITE, Bundle.EMPTY))
+            .setIconResId(R.drawable.ic_notif_favorite)
+            .setDisplayName("Favoritar")
+            .build(),
+        CommandButton.Builder()
+            .setSessionCommand(SessionCommand(ACTION_HANDSFREE, Bundle.EMPTY))
+            .setIconResId(R.drawable.ic_notif_handsfree)
+            .setDisplayName("Handsfree")
+            .build(),
+    )
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
@@ -82,5 +142,10 @@ class PlaybackService : MediaSessionService() {
         override fun seekToPreviousMediaItem() {
             engine.previous()
         }
+    }
+
+    companion object {
+        private const val ACTION_FAVORITE = "com.loveyoursong.app.action.NOTIFICATION_FAVORITE"
+        private const val ACTION_HANDSFREE = "com.loveyoursong.app.action.NOTIFICATION_HANDSFREE"
     }
 }
