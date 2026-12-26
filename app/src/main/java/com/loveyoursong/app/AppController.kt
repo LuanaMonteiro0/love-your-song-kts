@@ -16,6 +16,9 @@ import com.loveyoursong.app.core.LrcParser
 import com.loveyoursong.app.core.Lyrics
 import com.loveyoursong.app.core.MAX_OFFSET_MS
 import com.loveyoursong.app.core.MIN_OFFSET_MS
+import com.loveyoursong.app.core.MetadataFields
+import com.loveyoursong.app.core.MetadataWriteException
+import com.loveyoursong.app.core.MetadataWriter
 import com.loveyoursong.app.core.PathTools
 import com.loveyoursong.app.core.Playlist
 import com.loveyoursong.app.core.SortMode
@@ -28,6 +31,7 @@ import com.loveyoursong.app.core.groupTracksByAlbum
 import com.loveyoursong.app.core.isSupportedAudio
 import com.loveyoursong.app.core.isUnknownArtist
 import com.loveyoursong.app.core.sortTracks
+import com.loveyoursong.app.core.splitArtistTitle
 import com.loveyoursong.app.data.CoverRepository
 import com.loveyoursong.app.data.FolderScanner
 import com.loveyoursong.app.data.LyricsRepository
@@ -49,6 +53,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -908,8 +913,12 @@ class AppController(val app: Application) {
             toast("Pasta não encontrada.", ToastKind.ERROR)
             return
         }
-        runCatching {
-            app.contentResolver.takePersistableUriPermission(Uri.parse(treeUri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val uri = Uri.parse(treeUri)
+        val readWrite = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val persisted = runCatching { app.contentResolver.takePersistableUriPermission(uri, readWrite) }.isSuccess
+        if (!persisted) {
+            // Provedores somente leitura continuam funcionando; a edição avisa quando não há permissão.
+            runCatching { app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }
         if (store.addFolder(treeUri)) {
             folders.value = store.folders
@@ -934,6 +943,154 @@ class AppController(val app: Application) {
         } else {
             startScan()
         }
+    }
+
+    // -- edição de metadados -------------------------------------------------
+
+    /**
+     * Pasta adicionada antes desta versão pode ter permissão persistente só de leitura.
+     * Nesse caso o diálogo avisa antes de o usuário perder o que digitou.
+     */
+    fun canEditTrackMetadata(track: Track): Boolean {
+        if (!PathTools.isContentUri(track.path)) return true
+        return try {
+            app.contentResolver.persistedUriPermissions.any { permission ->
+                permission.isWritePermission && PathTools.isUnder(track.path, permission.uri.toString())
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    /** Grava título/artista/álbum/nº da faixa nas etiquetas do arquivo e atualiza a biblioteca. */
+    fun updateTrackMetadata(track: Track, fields: MetadataFields, onFinished: (String?) -> Unit = {}) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    Result.success(saveTrackMetadata(track, fields))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Result.failure(e)
+                }
+            }
+            result.onSuccess { updated ->
+                applyEditedTrack(updated)
+                toast("Metadados atualizados.", ToastKind.SUCCESS)
+                onFinished(null)
+            }.onFailure { error ->
+                val message = when (error) {
+                    is SecurityException ->
+                        "Sem permissão para editar esta pasta. Remova a pasta da biblioteca e adicione novamente para conceder acesso de escrita."
+                    is MetadataWriteException -> error.message ?: "Não foi possível salvar os metadados."
+                    else -> "Não foi possível salvar os metadados: ${error.message ?: "erro desconhecido"}"
+                }
+                toast(message, ToastKind.ERROR)
+                onFinished(message)
+            }
+        }
+    }
+
+    private fun saveTrackMetadata(track: Track, fields: MetadataFields): Track {
+        val cacheDir = File(app.cacheDir, "metadata-edit").apply { mkdirs() }
+        val stamp = "${System.nanoTime()}-${Thread.currentThread().id}"
+        val isContent = PathTools.isContentUri(track.path)
+        var inputTemp: File? = null
+        var outputTemp: File? = null
+        try {
+            val sourceFile: File
+            val destinationFile: File
+            if (isContent) {
+                val uri = Uri.parse(track.path)
+                val copy = File(cacheDir, "in-$stamp.tmp").also { inputTemp = it }
+                val stream = app.contentResolver.openInputStream(uri)
+                    ?: throw IOException("Não foi possível abrir o arquivo.")
+                stream.use { src -> copy.outputStream().use { dst -> src.copyTo(dst) } }
+                sourceFile = copy
+                destinationFile = File(cacheDir, "out-$stamp.tmp").also { outputTemp = it }
+            } else {
+                val local = localFileFor(track.path) ?: throw IOException("Arquivo não encontrado.")
+                if (!local.isFile) throw IOException("Arquivo não encontrado.")
+                sourceFile = local
+                val parent = local.absoluteFile.parentFile ?: cacheDir
+                destinationFile = File(parent, ".${local.name}.lys-$stamp.tmp").also { outputTemp = it }
+            }
+
+            MetadataWriter.write(sourceFile, destinationFile, fields, PathTools.extension(track.path))
+
+            val finalSize: Long
+            val finalMtime: Long
+            if (isContent) {
+                val uri = Uri.parse(track.path)
+                writeFileToUri(uri, destinationFile)
+                val doc = runCatching { DocumentFile.fromSingleUri(app, uri) }.getOrNull()
+                finalSize = runCatching { doc?.length() }.getOrNull()?.takeIf { it > 0L } ?: destinationFile.length()
+                finalMtime = runCatching { doc?.lastModified() }.getOrNull()?.takeIf { it > 0L } ?: System.currentTimeMillis()
+            } else {
+                val target = localFileFor(track.path) ?: throw IOException("Arquivo não encontrado.")
+                if (!destinationFile.renameTo(target)) {
+                    destinationFile.inputStream().use { src -> target.outputStream().use { dst -> src.copyTo(dst) } }
+                }
+                finalSize = target.length()
+                finalMtime = target.lastModified()
+            }
+
+            val read = metadataReader.read(track.path, track.fileName, finalSize, finalMtime)
+            val (fallbackTitle, fallbackArtist) = splitArtistTitle(track.stem)
+            return Track(
+                path = track.path,
+                title = fields.title.trim().ifBlank { fallbackTitle }.ifBlank { track.stem },
+                artist = fields.artist.trim().ifBlank { fallbackArtist }.trim(),
+                album = fields.album.trim(),
+                durationMs = read.durationMs.takeIf { it > 0L } ?: track.durationMs,
+                trackNo = fields.trackNo.coerceAtLeast(0),
+                format = read.format.ifBlank { track.format },
+                sampleRate = read.sampleRate.takeIf { it > 0 } ?: track.sampleRate,
+                bitsPerSample = read.bitsPerSample.takeIf { it > 0 } ?: track.bitsPerSample,
+                bitrate = read.bitrate.takeIf { it > 0 } ?: track.bitrate,
+                size = finalSize,
+                mtime = finalMtime,
+            )
+        } finally {
+            inputTemp?.delete()
+            outputTemp?.delete()
+        }
+    }
+
+    private fun localFileFor(path: String): File? {
+        if (PathTools.isContentUri(path)) return null
+        if (path.startsWith("file://", ignoreCase = true)) {
+            return runCatching { Uri.parse(path).path?.let { File(it) } }.getOrNull()
+        }
+        return File(path)
+    }
+
+    private fun writeFileToUri(uri: Uri, source: File) {
+        var lastError: Throwable? = null
+        for (mode in listOf("rwt", "wt", "w")) {
+            try {
+                val stream = app.contentResolver.openOutputStream(uri, mode)
+                    ?: throw IOException("O provedor de arquivos não abriu o arquivo para escrita.")
+                stream.use { out -> source.inputStream().use { src -> src.copyTo(out) } }
+                return
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IOException("Não foi possível gravar o arquivo.")
+    }
+
+    private fun applyEditedTrack(updated: Track) {
+        covers.clearCaches()
+        val cache = LinkedHashMap(store.scanCacheView)
+        cache[updated.key] = updated
+        store.setScanCache(cache)
+        val mapped = tracks.value.map { if (it.key == updated.key) updated else it }
+        applyTracks(sortTracks(mapped, sortMode.value))
+        refreshCurrentLyrics()
+        saveSoon()
     }
 
     // -- playlists -----------------------------------------------------------

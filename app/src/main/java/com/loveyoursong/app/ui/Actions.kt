@@ -20,6 +20,7 @@ sealed interface AppDialog {
     data class FolderActions(val folder: String) : AppDialog
     data class FolderRemoveConfirm(val folder: String) : AppDialog
     data class TrackInfo(val track: Track) : AppDialog
+    data class EditMetadata(val track: Track) : AppDialog
     data object SleepTimer : AppDialog
     data object AudioTools : AppDialog
     data object Queue : AppDialog

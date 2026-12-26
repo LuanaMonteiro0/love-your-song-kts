@@ -20,15 +20,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.loveyoursong.app.core.MetadataFields
 import com.loveyoursong.app.core.PathTools
 import com.loveyoursong.app.core.SortMode
 import com.loveyoursong.app.core.Track
@@ -116,6 +121,8 @@ fun AppDialogHost(dialog: AppDialog?, onDismiss: () -> Unit) {
         }
 
         is AppDialog.TrackInfo -> TrackInfoDialog(track = dialog.track, onDismiss = onDismiss)
+
+        is AppDialog.EditMetadata -> EditMetadataDialog(track = dialog.track, onDismiss = onDismiss)
     }
 }
 
@@ -226,6 +233,9 @@ private fun TrackActionsDialog(dialog: AppDialog.TrackActions, onDismiss: () -> 
                 },
                 iconTint = if (isFavorite) C.Accent else C.Muted,
             )
+            ActionRow(AppIcons.edit, "Editar metadados", {
+                actions.showDialog(AppDialog.EditMetadata(track))
+            })
             if (playlistId != null) {
                 ActionRow(
                     icon = AppIcons.chevronUp,
@@ -478,8 +488,9 @@ private fun FolderActionsDialog(dialog: AppDialog.FolderActions, onDismiss: () -
 
 @Composable
 private fun TrackInfoDialog(track: Track, onDismiss: () -> Unit) {
+    val actions = LocalActions.current
     AppDialog("Informações da música", onDismiss) {
-        Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             InfoRow("Título", track.title.ifBlank { PathTools.fileStem(track.path) })
             InfoRow("Artista", track.artist.ifBlank { "Artista desconhecido" })
             if (track.album.isNotBlank() && !isUnknownArtist(track.album)) InfoRow("Álbum", track.album)
@@ -491,6 +502,144 @@ private fun TrackInfoDialog(track: Track, onDismiss: () -> Unit) {
             val location = if (PathTools.isContentUri(track.path)) (PathTools.documentId(track.path) ?: track.path) else track.path
             InfoRow("Local", location)
         }
+        Spacer(Modifier.height(12.dp))
+        AppButton(
+            text = "Editar metadados",
+            onClick = { actions.showDialog(AppDialog.EditMetadata(track)) },
+            primary = false,
+            icon = AppIcons.edit,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun EditMetadataDialog(track: Track, onDismiss: () -> Unit) {
+    val controller = LocalAppController.current
+    val configuration = LocalConfiguration.current
+    var title by remember(track.key) {
+        mutableStateOf(track.title.ifBlank { PathTools.fileStem(track.path) })
+    }
+    var artist by remember(track.key) { mutableStateOf(track.artist) }
+    var album by remember(track.key) { mutableStateOf(track.album) }
+    var trackNo by remember(track.key) { mutableStateOf(if (track.trackNo > 0) track.trackNo.toString() else "") }
+    var error by remember(track.key) { mutableStateOf<String?>(null) }
+    var saving by remember(track.key) { mutableStateOf(false) }
+    val canWrite = remember(track.key) { controller.canEditTrackMetadata(track) }
+    val readOnlyMessage = "Esta pasta está como somente leitura. Remova-a da biblioteca e adicione novamente para liberar a edição."
+
+    val save: () -> Unit = {
+        if (!saving) {
+            val cleanTitle = title.trim()
+            val number = if (trackNo.isBlank()) 0 else trackNo.trim().toIntOrNull()
+            if (cleanTitle.isEmpty()) {
+                error = "Digite um título para a música."
+            } else if (number == null || number < 0 || number > 999) {
+                error = "Número da faixa inválido (use de 1 a 999)."
+            } else {
+                saving = true
+                error = null
+                controller.updateTrackMetadata(
+                    track,
+                    MetadataFields(
+                        title = cleanTitle,
+                        artist = artist.trim(),
+                        album = album.trim(),
+                        trackNo = number,
+                    ),
+                ) { message ->
+                    saving = false
+                    if (message == null) onDismiss() else error = message
+                }
+            }
+        }
+    }
+
+    AppDialog("Editar metadados", onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = if (configuration.screenHeightDp < 520) 185.dp else 330.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            MetadataField("Título") {
+                AppTextField(
+                    value = title,
+                    onValueChange = {
+                        title = it
+                        error = null
+                    },
+                    placeholder = "Título da música",
+                    modifier = Modifier.fillMaxWidth(),
+                    onDone = save,
+                )
+            }
+            MetadataField("Artista") {
+                AppTextField(
+                    value = artist,
+                    onValueChange = {
+                        artist = it
+                        error = null
+                    },
+                    placeholder = "Artista ou banda",
+                    modifier = Modifier.fillMaxWidth(),
+                    onDone = save,
+                )
+            }
+            MetadataField("Álbum") {
+                AppTextField(
+                    value = album,
+                    onValueChange = {
+                        album = it
+                        error = null
+                    },
+                    placeholder = "Álbum",
+                    modifier = Modifier.fillMaxWidth(),
+                    onDone = save,
+                )
+            }
+            MetadataField("Nº da faixa") {
+                AppTextField(
+                    value = trackNo,
+                    onValueChange = { value ->
+                        trackNo = value.filter { it.isDigit() }.take(3)
+                        error = null
+                    },
+                    placeholder = "Ex.: 3",
+                    modifier = Modifier.fillMaxWidth(),
+                    onDone = save,
+                )
+            }
+        }
+        if (error != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(error!!, color = C.Danger, fontSize = 12.5.sp)
+        }
+        if (!canWrite && error == null) {
+            Spacer(Modifier.height(8.dp))
+            Text(readOnlyMessage, color = C.Danger, fontSize = 12.sp, lineHeight = 16.sp)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "As alterações são gravadas nas etiquetas do próprio arquivo de áudio. Formatos suportados: MP3, FLAC, M4A/MP4, OGG e OPUS.",
+            color = C.Muted,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp,
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+            AppButton("Cancelar", onDismiss, primary = false, enabled = !saving)
+            AppButton(if (saving) "Salvando..." else "Salvar", save, icon = AppIcons.check, enabled = !saving)
+        }
+    }
+}
+
+@Composable
+private fun MetadataField(label: String, field: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, color = C.Muted, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+        field()
     }
 }
 

@@ -414,6 +414,12 @@ private fun TrackActionChips(track: Track) {
             icon = AppIcons.playlist,
         )
         FilterChip(
+            label = "Editar metadados",
+            selected = false,
+            onClick = { actions.showDialog(AppDialog.EditMetadata(track)) },
+            icon = AppIcons.edit,
+        )
+        FilterChip(
             label = "Tocar em seguida",
             selected = false,
             onClick = { controller.playNext(track) },

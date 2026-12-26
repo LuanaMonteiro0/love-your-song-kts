@@ -15,9 +15,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -33,7 +38,10 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
+    private data class EdgeInsets(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0)
+
     private val controller: AppController get() = (application as LoveYourSongApp).controller
+    private val safeInsets = mutableStateOf(EdgeInsets())
     private var mediaControllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var askedNotifications = false
@@ -44,11 +52,50 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        // Garante que a janela possa ocupar toda a tela (inclusive ao redor da câmera)
+        // para que as margens de recorte/insets sejam calculadas e respeitadas em
+        // qualquer orientação, no celular e no tablet.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        // Insets lidos direto da janela (barras do sistema + recorte da câmera + teclado),
+        // incluindo o recorte lateral que aparece com o aparelho deitado.
+        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, insets ->
+            val safe = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime(),
+            )
+            val next = EdgeInsets(safe.left, safe.top, safe.right, safe.bottom)
+            if (safeInsets.value != next) safeInsets.value = next
+            insets
+        }
+        ViewCompat.requestApplyInsets(window.decorView)
         setContent {
             AppTheme {
+                val insets = safeInsets.value
+                val density = LocalDensity.current
                 Box(Modifier.fillMaxSize().background(C.Bg)) {
-                    Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-                        AppRoot(controller)
+                    Box(
+                        Modifier.fillMaxSize().padding(
+                            start = with(density) { insets.left.toDp() },
+                            top = with(density) { insets.top.toDp() },
+                            end = with(density) { insets.right.toDp() },
+                            bottom = with(density) { insets.bottom.toDp() },
+                        ),
+                    ) {
+                        // Recorta o conteúdo à área segura: sem isso, a gaveta fechada
+                        // (deslocada para fora à esquerda) deixa uma tira visível no
+                        // espaço reservado ao recorte da câmera em paisagem.
+                        Box(Modifier.fillMaxSize().clipToBounds()) {
+                            AppRoot(controller)
+                        }
                     }
                 }
             }

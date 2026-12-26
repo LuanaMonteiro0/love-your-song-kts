@@ -152,9 +152,12 @@ private fun renderLyricPoster(title: String, artist: String, snippet: String, co
         color = 0xFFF5F1E8.toInt()
         textSize = 48f
         typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-        textAlign = Paint.Align.CENTER
+        // O StaticLayout cuida do alinhamento; Paint.Align.CENTER aqui deslocaria
+        // cada linha para a esquerda.
+        textAlign = Paint.Align.LEFT
     }
-    val maxWidth = POSTER_W - 180
+    val lyricPadding = 90f
+    val maxWidth = (POSTER_W - lyricPadding * 2).toInt()
     val layout = StaticLayout.Builder.obtain(snippet, 0, snippet.length, paint, maxWidth)
         .setAlignment(Layout.Alignment.ALIGN_CENTER)
         .setLineSpacing(12f, 1f)
@@ -164,9 +167,11 @@ private fun renderLyricPoster(title: String, artist: String, snippet: String, co
     val available = (POSTER_H - 130f - lyricStart).coerceAtLeast(80f)
     val dy = if (layout.height > available) (available / layout.height).coerceAtMost(1f) else 1f
     canvas.save()
-    canvas.translate(POSTER_W / 2f, lyricStart)
-    canvas.scale(dy, dy)
-    canvas.translate(-POSTER_W / 2f, 0f)
+    canvas.translate(lyricPadding, lyricStart)
+    if (dy < 1f) {
+        // Escala em torno do centro horizontal do bloco para continuar centralizado.
+        canvas.scale(dy, dy, maxWidth / 2f, 0f)
+    }
     layout.draw(canvas)
     canvas.restore()
 
@@ -222,23 +227,25 @@ private fun drawWrappedCentered(
     serif: Boolean,
     maxLines: Int,
 ): Float {
+    val padding = 70f
+    val layoutWidth = (POSTER_W - padding * 2).toInt()
     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color
         textSize = size
-        textAlign = Paint.Align.CENTER
+        // Mesmo motivo do trecho da letra: o alinhamento fica por conta do StaticLayout.
+        textAlign = Paint.Align.LEFT
         typeface = Typeface.create(
             if (serif) Typeface.SERIF else Typeface.SANS_SERIF,
             if (bold) Typeface.BOLD else Typeface.NORMAL,
         )
     }
-    val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, POSTER_W - 140)
+    val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, layoutWidth)
         .setAlignment(Layout.Alignment.ALIGN_CENTER)
         .setMaxLines(maxLines)
         .setEllipsize(android.text.TextUtils.TruncateAt.END)
         .build()
     canvas.save()
-    canvas.translate(POSTER_W / 2f, top)
-    canvas.translate(-POSTER_W / 2f, 0f)
+    canvas.translate(padding, top)
     layout.draw(canvas)
     canvas.restore()
     return top + layout.height
